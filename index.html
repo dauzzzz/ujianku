@@ -925,6 +925,7 @@ const STATE = {
   konfirmasiWatchInterval: null,
   adminMapelWatchInterval: null,
   showDaftarSoal: false,
+  openMJDropdown: null,
   antiCheatModal: false,
   antiCheatReason: '',
   violationCount: 0,
@@ -2836,6 +2837,7 @@ async function handleLogout(skipRemoteClear = false) {
     STATE.ragu = {};
     STATE.antiCheatModal = false;
     STATE.showDaftarSoal = false;
+    STATE.openMJDropdown = null;
     STATE.mobileMoreMenuOpen = false;
     STATE.mapelModalOpen = false;
     STATE.cardConfigModalOpen = false;
@@ -3323,6 +3325,10 @@ function openStimulusZoom(imgUrl, title = '') {
 
 // Memungkinkan zoom untuk seluruh gambar yang disisipkan di dalam teks wacana/pertanyaan/opsi saat ujian siswa
 document.addEventListener('click', (e) => {
+  if (STATE.openMJDropdown && !e.target?.closest?.('.cbt-mj-dropdown')) {
+    STATE.openMJDropdown = null;
+    render();
+  }
   if (!isStudentActivelyTakingExam()) return;
   const img = e.target?.closest?.('#student-exam-view .cbt-rich-content img');
   if (!img || !img.src) return;
@@ -5736,21 +5742,49 @@ function renderQuestionInput(q) {
     const cur = (typeof ans === 'object' && ans !== null) ? ans : {};
     return `
       <div class="space-y-3">
-        ${premis.map((p, i) => `
+        ${premis.map((p, i) => {
+          const dropKey = `${q.id}_${i}`;
+          const isOpen = STATE.openMJDropdown === dropKey;
+          const selectedVal = cur[i];
+          const hasSelected = selectedVal !== undefined && selectedVal !== null && String(selectedVal) !== '' && target[Number(selectedVal)] !== undefined;
+          return `
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-3 rounded-2xl bg-slate-50 border border-slate-200">
             <div class="sm:col-span-6 font-medium text-slate-800">${renderRichText(p)}</div>
             <div class="sm:col-span-1 text-center text-slate-400 hidden sm:block">➔</div>
-            <div class="sm:col-span-5">
-              <select onchange="CBT.setStudentSubAnswer('${q.id}', '${i}', this.value)"
-                class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm focus:ring-2 focus:ring-blue-600">
-                <option value="">-- Pilih Pasangan --</option>
-                ${target.map((t, tIdx) => `
-                  <option value="${tIdx}" ${String(cur[i]) === String(tIdx) ? 'selected' : ''}>${esc(t)}</option>
-                `).join('')}
-              </select>
+            <div class="sm:col-span-5 relative cbt-mj-dropdown">
+              <button type="button"
+                onclick="event.stopPropagation(); CBT.toggleMJDropdown('${dropKey}')"
+                aria-expanded="${isOpen}"
+                class="w-full px-3 py-2.5 rounded-xl border ${isOpen ? 'border-blue-600 ring-2 ring-blue-600/20' : 'border-slate-300'} bg-white text-sm text-left flex items-center justify-between gap-2 transition hover:border-blue-400">
+                <div class="flex-1 min-w-0 text-slate-800">
+                  ${hasSelected ? renderRichText(target[Number(selectedVal)]) : '<span class="text-slate-500">-- Pilih Pasangan --</span>'}
+                </div>
+                <span class="text-slate-400 text-xs shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}">▼</span>
+              </button>
+              ${isOpen ? `
+                <div class="absolute left-0 right-0 mt-1 z-40 bg-white border border-slate-300 rounded-xl shadow-xl max-h-60 overflow-y-auto py-1">
+                  <button type="button"
+                    onclick="event.stopPropagation(); CBT.selectMJOption('${q.id}', '${i}', '')"
+                    class="w-full px-3 py-2 text-left text-sm transition ${!hasSelected ? 'bg-blue-50 text-blue-800 font-semibold' : 'text-slate-500 hover:bg-slate-50'}">
+                    -- Pilih Pasangan --
+                  </button>
+                  ${target.map((t, tIdx) => {
+                    const isPicked = hasSelected && String(selectedVal) === String(tIdx);
+                    return `
+                      <button type="button"
+                        onclick="event.stopPropagation(); CBT.selectMJOption('${q.id}', '${i}', '${tIdx}')"
+                        class="w-full px-3 py-2 text-left text-sm border-t border-slate-100 flex items-center justify-between gap-2 transition ${isPicked ? 'bg-blue-50 text-blue-900 font-semibold' : 'text-slate-800 hover:bg-slate-50'}">
+                        <div class="flex-1 min-w-0">${renderRichText(t)}</div>
+                        ${isPicked ? '<span class="text-blue-700 font-bold text-xs shrink-0">✓</span>' : ''}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              ` : ''}
             </div>
           </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>
     `;
   }
@@ -8266,9 +8300,9 @@ window.CBT = {
   startExam: startStudentExam,
   setFontSize: (sz) => { STATE.fontSize = sz; render(); },
   toggleDaftarSoal: (val) => { STATE.showDaftarSoal = (val !== undefined) ? val : !STATE.showDaftarSoal; render(); },
-  jumpSoal: (idx) => { STATE.currentIdx = idx; STATE.showDaftarSoal = false; saveStudentDraftToLocal(); syncStudentDraftToCloud(false); render(); },
-  prevSoal: () => { if (STATE.currentIdx > 0) { STATE.currentIdx--; saveStudentDraftToLocal(); syncStudentDraftToCloud(false); render(); } },
-  nextSoal: () => { if (STATE.currentIdx < STATE.examSoal.length - 1) { STATE.currentIdx++; saveStudentDraftToLocal(); syncStudentDraftToCloud(false); render(); } },
+  jumpSoal: (idx) => { STATE.openMJDropdown = null; STATE.currentIdx = idx; STATE.showDaftarSoal = false; saveStudentDraftToLocal(); syncStudentDraftToCloud(false); render(); },
+  prevSoal: () => { if (STATE.currentIdx > 0) { STATE.openMJDropdown = null; STATE.currentIdx--; saveStudentDraftToLocal(); syncStudentDraftToCloud(false); render(); } },
+  nextSoal: () => { if (STATE.currentIdx < STATE.examSoal.length - 1) { STATE.openMJDropdown = null; STATE.currentIdx++; saveStudentDraftToLocal(); syncStudentDraftToCloud(false); render(); } },
   toggleRagu: toggleStudentRagu,
   promptSubmit: promptSubmitStudentExam,
   openStimulusZoom,
@@ -8276,6 +8310,8 @@ window.CBT = {
   setStudentAnswer,
   toggleStudentPGK,
   setStudentSubAnswer,
+  toggleMJDropdown: (key) => { STATE.openMJDropdown = (STATE.openMJDropdown === key) ? null : key; render(); },
+  selectMJOption: (soalId, subKey, val) => { STATE.openMJDropdown = null; setStudentSubAnswer(soalId, subKey, val); render(); },
   onStudentTextInput: onStudentTextAnswerInput,
   saveDraft: saveStudentDraftToLocal,
   setProktorTab: async (tab) => {
