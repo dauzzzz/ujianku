@@ -772,9 +772,12 @@ const MOCK_DB = IS_PREVIEW ? {
       npsn: "20506432",
       kecamatan: "Kecamatan Turi, Kabupaten Lamongan",
       logo_url: "",
+      portal_logo_url: "",
+      portal_name: "UJIAKU",
       app_badge: "PUSDATIN • ANBK",
       app_subtitle: "Sistem Asesmen Berbasis Komputer",
       token_aktif: "SAS2026",
+      token_enabled: true,
       tanggal_ujian: "2026-11-25",
       anticheat_enabled: true,
       anticheat_max_pelanggaran: 3
@@ -785,9 +788,12 @@ const MOCK_DB = IS_PREVIEW ? {
       npsn: "20506499",
       kecamatan: "Kecamatan Turi, Kabupaten Lamongan",
       logo_url: "",
+      portal_logo_url: "",
+      portal_name: "UJIAKU",
       app_badge: "PUSDATIN • ANBK",
       app_subtitle: "Sistem Asesmen Berbasis Komputer",
       token_aktif: "SKMJ26",
+      token_enabled: true,
       tanggal_ujian: "2026-11-25",
       anticheat_enabled: true,
       anticheat_max_pelanggaran: 3
@@ -892,6 +898,7 @@ const STATE = {
   selectedMapelId: '',
   selectedKelasFilter: 'Semua',
   selectedRuangFilter: 'Semua',
+  showFinishedMonitoring: false,
   selectedSiswaIds: [],
   koreksiHasilId: null,
   editSoalId: null,
@@ -989,7 +996,10 @@ function chunkArray(items, size = CHUNK_SIZE) {
 
 function sleepMs(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
+let CACHED_DEVICE_ID = null;
+
 function getOrCreateDeviceId() {
+  if (CACHED_DEVICE_ID) return CACHED_DEVICE_ID;
   const key = 'cbt_device_id';
   try {
     let id = localStorage.getItem(key);
@@ -997,23 +1007,36 @@ function getOrCreateDeviceId() {
       id = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
       localStorage.setItem(key, id);
     }
+    CACHED_DEVICE_ID = id;
     return id;
   } catch (_) {
-    return `dev_mem_${Date.now().toString(36)}`;
+    try {
+      let sid = sessionStorage.getItem(key);
+      if (!sid) {
+        sid = `dev_ses_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+        sessionStorage.setItem(key, sid);
+      }
+      CACHED_DEVICE_ID = sid;
+      return sid;
+    } catch (__) {
+      CACHED_DEVICE_ID = `dev_mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      return CACHED_DEVICE_ID;
+    }
   }
 }
 
 async function setStudentActiveSession(siswaId, sessionToken, enforceSchoolId = null) {
   if (!siswaId) return;
+  const nowIso = sessionToken ? new Date(getSyncedNowMs()).toISOString() : null;
   const payload = {
     active_session_token: sessionToken,
-    ...(sessionToken ? { last_login_at: new Date().toISOString() } : {})
+    last_login_at: nowIso
   };
   if (IS_PREVIEW) {
     const idx = (MOCK_DB.siswa || []).findIndex(s => String(s.id) === String(siswaId));
     if (idx >= 0) {
       MOCK_DB.siswa[idx].active_session_token = sessionToken;
-      if (sessionToken) MOCK_DB.siswa[idx].last_login_at = payload.last_login_at;
+      MOCK_DB.siswa[idx].last_login_at = nowIso;
     }
   } else if (sb) {
     let q = sb.from('siswa').update(payload).eq('id', siswaId);
@@ -1029,10 +1052,32 @@ async function setStudentActiveSession(siswaId, sessionToken, enforceSchoolId = 
     }
   }
   const sIdx = STATE.siswaList.findIndex(s => String(s.id) === String(siswaId));
-  if (sIdx >= 0) STATE.siswaList[sIdx].active_session_token = sessionToken;
+  if (sIdx >= 0) {
+    STATE.siswaList[sIdx].active_session_token = sessionToken;
+    STATE.siswaList[sIdx].last_login_at = nowIso;
+  }
   if (STATE.user && String(STATE.user.id) === String(siswaId)) {
     STATE.user.active_session_token = sessionToken;
+    STATE.user.last_login_at = nowIso;
   }
+}
+
+async function touchStudentSessionHeartbeat(siswaId, enforceSchoolId = null) {
+  if (!siswaId) return;
+  const nowIso = new Date(getSyncedNowMs()).toISOString();
+  try {
+    if (IS_PREVIEW) {
+      const idx = (MOCK_DB.siswa || []).findIndex(s => String(s.id) === String(siswaId));
+      if (idx >= 0) MOCK_DB.siswa[idx].last_login_at = nowIso;
+    } else if (sb) {
+      let q = sb.from('siswa').update({ last_login_at: nowIso }).eq('id', siswaId);
+      if (enforceSchoolId) q = q.eq('sekolah_id', enforceSchoolId);
+      await q;
+    }
+    if (STATE.user && String(STATE.user.id) === String(siswaId)) {
+      STATE.user.last_login_at = nowIso;
+    }
+  } catch (_) {}
 }
 
 function renderToastOnly() {
@@ -1275,11 +1320,83 @@ function getSekolahById(id) {
     app_badge: 'PUSDATIN • ANBK',
     app_subtitle: 'Sistem Asesmen Berbasis Komputer',
     token_aktif: '',
+    token_enabled: true,
     tanggal_ujian: getWIBNow().toISOString().slice(0, 10),
     anticheat_enabled: true,
     anticheat_max_pelanggaran: 3,
     ...found
   };
+}
+
+function isTokenRequiredGlobal() {
+  const list = STATE.sekolahList || [];
+  if (list.length > 0) {
+    return list.every(sk => sk.token_enabled !== false);
+  }
+  try {
+    const saved = localStorage.getItem('cbt_global_token_enabled');
+    if (saved === 'false') return false;
+    if (saved === 'true') return true;
+  } catch (_) {}
+  return true;
+}
+
+async function saveGlobalTokenEnabled(enabled) {
+  if (STATE.role !== 'admin') {
+    return notify("Pengaturan Token Ujian ON/OFF hanya dapat diubah oleh akun Administrator.", "error");
+  }
+  const cleanEnabled = Boolean(enabled);
+  const targets = [...(STATE.sekolahList || [])];
+
+  targets.forEach(sk => {
+    sk.token_enabled = cleanEnabled;
+  });
+  if (STATE.sekolah) STATE.sekolah.token_enabled = cleanEnabled;
+  try {
+    localStorage.setItem('cbt_global_token_enabled', String(cleanEnabled));
+  } catch (_) {}
+
+  render();
+
+  let schemaMissing = false;
+  try {
+    if (IS_PREVIEW) {
+      (MOCK_DB.pengaturan_sekolah || []).forEach(sk => {
+        sk.token_enabled = cleanEnabled;
+      });
+    } else if (sb && targets.length > 0) {
+      const allIds = targets.map(sk => sk.id).filter(Boolean);
+      for (const batchIds of chunkArray(allIds, CHUNK_SIZE)) {
+        const { error } = await sb.from('pengaturan_sekolah')
+          .update({ token_enabled: cleanEnabled })
+          .in('id', batchIds);
+        if (error) {
+          const msg = String(error.message || '');
+          if (msg.includes('token_enabled') || msg.includes('schema cache')) {
+            schemaMissing = true;
+            break;
+          }
+          throw error;
+        }
+      }
+    }
+
+    if (schemaMissing) {
+      notify(
+        `Mode Token Ujian ${cleanEnabled ? 'ON (Wajib Token)' : 'OFF (Bebas Token)'} tersimpan lokal. Jalankan Skrip Update SQL Supabase agar sinkron ke seluruh lembaga & perangkat.`,
+        "info"
+      );
+    } else {
+      notify(
+        cleanEnabled
+          ? "Token Ujian DIAKTIFKAN (ON) untuk seluruh lembaga. Siswa wajib memasukkan token saat login."
+          : "Token Ujian DINONAKTIFKAN (OFF) untuk seluruh lembaga. Siswa cukup login dengan Username & Password.",
+        "success"
+      );
+    }
+  } catch (err) {
+    notify("Gagal menyimpan pengaturan Token Ujian: " + err.message, "error");
+  }
 }
 
 function getAntiCheatConfig(schoolId = null) {
@@ -1421,6 +1538,22 @@ function getPortalLoginLogoRaw() {
 
 function getPortalLoginLogo() {
   return getPortalLoginLogoRaw() || DEFAULT_SHIELD_SVG;
+}
+
+function getPortalLoginName() {
+  const list = STATE.sekolahList || [];
+  const customInDb = list.find(sk => {
+    const n = String(sk?.portal_name || '').trim();
+    return n && n.toUpperCase() !== 'UJIAKU';
+  });
+  if (customInDb) return String(customInDb.portal_name).trim();
+  const firstInDb = list.find(sk => String(sk?.portal_name || '').trim());
+  if (firstInDb) return String(firstInDb.portal_name).trim();
+  try {
+    const local = localStorage.getItem('cbt_portal_login_name');
+    if (local && local.trim()) return local.trim();
+  } catch (_) {}
+  return 'UJIAKU';
 }
 
 function getMapelSchoolIds(mapel) {
@@ -1770,22 +1903,37 @@ async function dbDelete(table, ids, enforceSchoolId = null) {
 async function loadInitialData() {
   try {
     const sekolahArr = await dbSelect('pengaturan_sekolah', 'nama_sekolah', null, '*');
+    let localTokenEnabled = null;
+    try {
+      const rawTok = localStorage.getItem('cbt_global_token_enabled');
+      if (rawTok === 'true') localTokenEnabled = true;
+      else if (rawTok === 'false') localTokenEnabled = false;
+    } catch (_) {}
+
+    let hasDbTokenEnabledCol = false;
     STATE.sekolahList = sekolahArr.map(sk => {
       let localAc = null;
       try {
         const rawAc = localStorage.getItem(`cbt_anticheat_cfg_${sk.id}`);
         if (rawAc) localAc = JSON.parse(rawAc);
       } catch (_) {}
+      if (sk.token_enabled !== undefined && sk.token_enabled !== null) {
+        hasDbTokenEnabledCol = true;
+      }
       return {
         npsn: '-',
         kecamatan: '',
         logo_url: '',
         portal_logo_url: '',
+        portal_name: 'UJIAKU',
         app_badge: 'PUSDATIN • ANBK',
         app_subtitle: 'Sistem Asesmen Berbasis Komputer',
         token_aktif: '',
         tanggal_ujian: getWIBNow().toISOString().slice(0, 10),
         ...sk,
+        token_enabled: (sk.token_enabled !== undefined && sk.token_enabled !== null)
+          ? Boolean(sk.token_enabled)
+          : (localTokenEnabled !== null ? localTokenEnabled : true),
         anticheat_enabled: (sk.anticheat_enabled !== undefined && sk.anticheat_enabled !== null)
           ? Boolean(sk.anticheat_enabled)
           : (localAc && typeof localAc.enabled === 'boolean' ? localAc.enabled : true),
@@ -1794,9 +1942,20 @@ async function loadInitialData() {
           : (localAc && Number(localAc.max) >= 1 ? Math.floor(Number(localAc.max)) : 3)
       };
     });
+    if (hasDbTokenEnabledCol && STATE.sekolahList.length > 0) {
+      const resolvedGlobalToken = STATE.sekolahList.every(sk => sk.token_enabled !== false);
+      try { localStorage.setItem('cbt_global_token_enabled', String(resolvedGlobalToken)); } catch (_) {}
+    }
     const dbPortalLogo = STATE.sekolahList.find(sk => String(sk.portal_logo_url || '').trim())?.portal_logo_url;
     if (dbPortalLogo) {
       try { localStorage.setItem('cbt_portal_login_logo', String(dbPortalLogo).trim()); } catch (_) {}
+    }
+    const dbPortalName = STATE.sekolahList.find(sk => {
+      const n = String(sk.portal_name || '').trim();
+      return n && n.toUpperCase() !== 'UJIAKU';
+    })?.portal_name || STATE.sekolahList.find(sk => String(sk.portal_name || '').trim())?.portal_name;
+    if (dbPortalName) {
+      try { localStorage.setItem('cbt_portal_login_name', String(dbPortalName).trim()); } catch (_) {}
     }
     if (!STATE.activeSekolahId && STATE.sekolahList.length > 0) {
       STATE.activeSekolahId = STATE.sekolahList[0].id;
@@ -1806,6 +1965,16 @@ async function loadInitialData() {
     console.error(err);
     notify("Gagal memuat konfigurasi awal: " + err.message, "error");
   }
+}
+
+function cleanupResetStudentLocalDrafts(siswaId) {
+  if (!siswaId) return;
+  const hasilMapelIds = new Set((STATE.hasilList || []).map(h => String(h.mapel_id)));
+  (STATE.jadwalList || []).forEach(j => {
+    if (j.status_ujian === 'Belum Mulai' && !hasilMapelIds.has(String(j.mapel_id))) {
+      try { localStorage.removeItem(getDraftStorageKey(siswaId, j.mapel_id)); } catch (_) {}
+    }
+  });
 }
 
 async function loadStudentScopedData(siswa) {
@@ -1823,6 +1992,7 @@ async function loadStudentScopedData(siswa) {
     );
     STATE.jadwalList = myJadwal;
     STATE.hasilList = JSON.parse(JSON.stringify(MOCK_DB.hasil_ujian || [])).filter(h => h.siswa_id === siswa.id);
+    cleanupResetStudentLocalDrafts(siswa.id);
     return;
   }
 
@@ -1847,6 +2017,7 @@ async function loadStudentScopedData(siswa) {
   );
   STATE.jadwalList = jadwalRes.data || [];
   STATE.hasilList = hasilRes.data || [];
+  cleanupResetStudentLocalDrafts(siswa.id);
 }
 
 async function loadRoleScopedData() {
@@ -2052,14 +2223,17 @@ async function pollStudentKonfirmasiLite() {
 
   if (IS_PREVIEW) {
     const latestJadwal = JSON.parse(JSON.stringify(MOCK_DB.jadwal_peserta || [])).filter(j => j.siswa_id === siswaId);
+    const latestHasil = JSON.parse(JSON.stringify(MOCK_DB.hasil_ujian || [])).filter(h => h.siswa_id === siswaId);
     const assignedIds = new Set(latestJadwal.map(j => String(j.mapel_id)));
     const latestMapel = JSON.parse(JSON.stringify(MOCK_DB.mapel || [])).filter(
       m => isMapelForSchool(m, schoolId) || assignedIds.has(String(m.id))
     );
-    const prevSnap = JSON.stringify({ m: STATE.mapelList, j: STATE.jadwalList });
+    const prevSnap = JSON.stringify({ m: STATE.mapelList, j: STATE.jadwalList, h: STATE.hasilList });
     STATE.jadwalList = latestJadwal;
     STATE.mapelList = latestMapel;
-    if (prevSnap !== JSON.stringify({ m: STATE.mapelList, j: STATE.jadwalList })) {
+    STATE.hasilList = latestHasil;
+    cleanupResetStudentLocalDrafts(siswaId);
+    if (prevSnap !== JSON.stringify({ m: STATE.mapelList, j: STATE.jadwalList, h: STATE.hasilList })) {
       startKonfirmasiScheduleWatcher();
       render();
     }
@@ -2068,13 +2242,15 @@ async function pollStudentKonfirmasiLite() {
 
   if (!sb) return;
   const mapelCols = 'id,sekolah_id,sekolah_ids,kode_mapel,nama_mapel,kelas_target,durasi_menit,tanggal_mulai,jam_mulai,jam_selesai,acak_soal,acak_opsi,status,updated_at';
-  const [mRes, jRes] = await Promise.all([
+  const [mRes, jRes, hRes] = await Promise.all([
     sb.from('mapel').select(mapelCols),
-    sb.from('jadwal_peserta').select('id,sekolah_id,siswa_id,mapel_id,ruang_id,sesi_id,status_ujian,pelanggaran').eq('siswa_id', siswaId)
+    sb.from('jadwal_peserta').select('id,sekolah_id,siswa_id,mapel_id,ruang_id,sesi_id,status_ujian,pelanggaran').eq('siswa_id', siswaId),
+    sb.from('hasil_ujian').select('id,siswa_id,mapel_id,status').eq('siswa_id', siswaId)
   ]);
 
-  if (mRes.error || jRes.error) return;
+  if (mRes.error || jRes.error || hRes.error) return;
   const latestJadwal = jRes.data || [];
+  const latestHasil = hRes.data || [];
   const assignedIds = new Set(latestJadwal.map(j => String(j.mapel_id)));
   const latestMapel = (mRes.data || []).filter(
     m => isMapelForSchool(m, schoolId) || assignedIds.has(String(m.id))
@@ -2082,15 +2258,19 @@ async function pollStudentKonfirmasiLite() {
 
   const prevSnap = JSON.stringify({
     m: (STATE.mapelList || []).map(x => `${x.id}:${x.status}:${x.tanggal_mulai}:${x.jam_mulai}:${x.jam_selesai}:${x.updated_at || ''}`),
-    j: (STATE.jadwalList || []).map(x => `${x.id}:${x.mapel_id}:${x.status_ujian}:${x.pelanggaran}`)
+    j: (STATE.jadwalList || []).map(x => `${x.id}:${x.mapel_id}:${x.status_ujian}:${x.pelanggaran}`),
+    h: (STATE.hasilList || []).map(x => `${x.id}:${x.mapel_id}:${x.status || ''}`)
   });
 
   STATE.jadwalList = latestJadwal;
   STATE.mapelList = latestMapel;
+  STATE.hasilList = latestHasil;
+  cleanupResetStudentLocalDrafts(siswaId);
 
   const nextSnap = JSON.stringify({
     m: latestMapel.map(x => `${x.id}:${x.status}:${x.tanggal_mulai}:${x.jam_mulai}:${x.jam_selesai}:${x.updated_at || ''}`),
-    j: latestJadwal.map(x => `${x.id}:${x.mapel_id}:${x.status_ujian}:${x.pelanggaran}`)
+    j: latestJadwal.map(x => `${x.id}:${x.mapel_id}:${x.status_ujian}:${x.pelanggaran}`),
+    h: latestHasil.map(x => `${x.id}:${x.mapel_id}:${x.status || ''}`)
   });
 
   if (prevSnap !== nextSnap) {
@@ -2198,9 +2378,10 @@ async function syncLiveMonitoringAndHasil({ includeHasil = false, silent = true,
   const lockedSchoolId = STATE.role === 'proktor' ? STATE.user.sekolah_id : null;
   try {
     const jadwalCols = 'id,sekolah_id,siswa_id,mapel_id,ruang_id,sesi_id,status_ujian,pelanggaran';
+    const hasilLiteCols = 'id,sekolah_id,siswa_id,mapel_id,status';
     const [latestJadwal, latestHasil] = await Promise.all([
       dbSelect('jadwal_peserta', null, lockedSchoolId, jadwalCols),
-      includeHasil ? dbSelect('hasil_ujian', null, lockedSchoolId) : Promise.resolve(null)
+      dbSelect('hasil_ujian', null, lockedSchoolId, includeHasil ? '*' : hasilLiteCols)
     ]);
 
     const prevJadwalSnap = JSON.stringify(
@@ -2213,15 +2394,31 @@ async function syncLiveMonitoringAndHasil({ includeHasil = false, silent = true,
     let changed = prevJadwalSnap !== nextJadwalSnap;
     STATE.jadwalList = latestJadwal;
 
-    if (includeHasil && Array.isArray(latestHasil)) {
-      const prevHasilSnap = JSON.stringify(
-        (STATE.hasilList || []).map(h => `${h.id}:${h.skor_akhir}:${h.status}:${h.waktu_selesai || ''}`)
-      );
-      const nextHasilSnap = JSON.stringify(
-        latestHasil.map(h => `${h.id}:${h.skor_akhir}:${h.status}:${h.waktu_selesai || ''}`)
-      );
-      if (prevHasilSnap !== nextHasilSnap) changed = true;
-      STATE.hasilList = latestHasil;
+    if (Array.isArray(latestHasil)) {
+      if (includeHasil) {
+        const prevHasilSnap = JSON.stringify(
+          (STATE.hasilList || []).map(h => `${h.id}:${h.skor_akhir}:${h.status}:${h.waktu_selesai || ''}`)
+        );
+        const nextHasilSnap = JSON.stringify(
+          latestHasil.map(h => `${h.id}:${h.skor_akhir}:${h.status}:${h.waktu_selesai || ''}`)
+        );
+        if (prevHasilSnap !== nextHasilSnap) changed = true;
+        STATE.hasilList = latestHasil;
+      } else {
+        const prevLiteSnap = JSON.stringify(
+          (STATE.hasilList || []).map(h => `${h.id}:${h.siswa_id}:${h.mapel_id}:${h.status || ''}`)
+        );
+        const existingById = new Map((STATE.hasilList || []).map(h => [String(h.id), h]));
+        const mergedHasil = latestHasil.map(h => {
+          const prev = existingById.get(String(h.id));
+          return prev ? { ...prev, ...h } : h;
+        });
+        const nextLiteSnap = JSON.stringify(
+          mergedHasil.map(h => `${h.id}:${h.siswa_id}:${h.mapel_id}:${h.status || ''}`)
+        );
+        if (prevLiteSnap !== nextLiteSnap) changed = true;
+        STATE.hasilList = mergedHasil;
+      }
     }
 
     const activeTag = document.activeElement?.tagName || '';
@@ -2253,11 +2450,16 @@ function setupTargetedRealtime() {
     }
 
     // Pengecekan ultra-ringan khusus 1 kolom (active_session_token, ~0.4 KB) tiap 8 detik
-    // agar perangkat lama langsung keluar otomatis begitu Proktor Reset Login atau siswa pindah perangkat
+    // + heartbeat last_login_at tiap ~32 detik (Ingress-only, 0 Egress) agar sesi aktif selalu akurat
+    let guardTick = 0;
     STATE.sessionGuardInterval = setInterval(async () => {
       if (STATE.role !== 'siswa' || !STATE.user) return;
       if (STATE.siswaStep !== 'konfirmasi' && STATE.siswaStep !== 'ujian') return;
-      await checkStudentSessionGuard();
+      const sessionValid = await checkStudentSessionGuard();
+      guardTick++;
+      if (sessionValid && guardTick % 4 === 0) {
+        await touchStudentSessionHeartbeat(STATE.user.id, STATE.user.sekolah_id);
+      }
     }, 8000);
 
     let examPollTick = 0;
@@ -2488,6 +2690,13 @@ function evaluateSingleQuestion(soal, ans, manualUraianScore = null) {
       status: isEmpty ? 'kosong' : 'menunggu_koreksi',
       jawaban: ans || ''
     };
+  }
+
+  if (jenis === 'ISIAN' && manualUraianScore !== null && manualUraianScore !== undefined && manualUraianScore !== '') {
+    const parsedSc = Number(manualUraianScore);
+    const sc = Number.isFinite(parsedSc) ? Math.min(bobot, Math.max(0, parsedSc)) : 0;
+    const status = sc >= bobot ? 'benar' : (sc > 0 ? 'parsial' : (isEmpty ? 'kosong' : 'salah'));
+    return { skor: Number(sc.toFixed(2)), bobot, status, jawaban: ans ?? '' };
   }
 
   if (isEmpty) {
@@ -2722,11 +2931,18 @@ async function handleLogin(e) {
       }
 
       if (tab === 'siswa') {
-        const username = fd.get('username').trim();
-        const password = fd.get('password').trim();
-        const token = fd.get('token').trim().toUpperCase();
-        if (!username || !password || !token) {
-          return notify("Lengkapi NISN/Username, Password, dan Token Sekolah!", "error");
+        const username = String(fd.get('username') || '').trim();
+        const password = String(fd.get('password') || '').trim();
+        const token = String(fd.get('token') || '').trim().toUpperCase();
+        const tokenWajib = isTokenRequiredGlobal();
+        if (!username || !password || (tokenWajib && !token)) {
+          exitExamFullscreen();
+          return notify(
+            tokenWajib
+              ? "Lengkapi NISN/Username, Password, dan Token Sekolah!"
+              : "Lengkapi NISN/Username dan Password Peserta!",
+            "error"
+          );
         }
 
         let siswa = null;
@@ -2740,33 +2956,51 @@ async function handleLogin(e) {
         }
 
         if (!siswa) {
+          exitExamFullscreen();
           return notify("NISN/Username atau Password Peserta tidak sesuai!", "error");
         }
 
-        const sek = getSekolahById(siswa.sekolah_id);
-        if (!sek || String(sek.token_aktif || '').trim().toUpperCase() !== token) {
-          return notify("Token Ujian Sekolah tidak sesuai atau sudah diperbarui!", "error");
+        if (tokenWajib) {
+          const sek = getSekolahById(siswa.sekolah_id);
+          if (!sek || String(sek.token_aktif || '').trim().toUpperCase() !== token) {
+            exitExamFullscreen();
+            return notify("Token Ujian Sekolah tidak sesuai atau sudah diperbarui!", "error");
+          }
         }
 
         const localDeviceId = getOrCreateDeviceId();
-        if (siswa.active_session_token && String(siswa.active_session_token).trim() !== localDeviceId) {
-          return showInfoModal(
+        await loadStudentScopedData(siswa);
+
+        const existingToken = String(siswa.active_session_token || '').trim();
+        const lastLoginMs = siswa.last_login_at ? Date.parse(siswa.last_login_at) : 0;
+        const hasActiveExamInProgress = (STATE.jadwalList || []).some(j => j.status_ujian === 'Sedang Mengerjakan');
+        const heartbeatWindowMs = hasActiveExamInProgress ? 90000 : 45000;
+        const isRecentHeartbeat = Number.isFinite(lastLoginMs) && lastLoginMs > 0 && (getSyncedNowMs() - lastLoginMs) < heartbeatWindowMs;
+
+        if (existingToken && existingToken !== localDeviceId && isRecentHeartbeat) {
+          exitExamFullscreen();
+          showInfoModal(
             "Akun Sedang Aktif di Perangkat Lain",
             "Akun peserta ini terdeteksi masih login pada perangkat lain. Minta Proktor mengklik tombol 'Reset Login' jika Anda berpindah perangkat."
           );
+          return;
         }
 
         await setStudentActiveSession(siswa.id, localDeviceId, siswa.sekolah_id);
         STATE.role = 'siswa';
-        STATE.user = { ...siswa, active_session_token: localDeviceId };
+        STATE.user = {
+          ...siswa,
+          active_session_token: localDeviceId,
+          last_login_at: new Date(getSyncedNowMs()).toISOString()
+        };
         STATE.activeSekolahId = siswa.sekolah_id;
         STATE.siswaStep = 'konfirmasi';
-        await loadStudentScopedData(STATE.user);
         setupTargetedRealtime();
         render();
         return;
       }
     } catch (err) {
+      if (tab === 'siswa') exitExamFullscreen();
       console.error(err);
       notify("Gagal login: " + err.message, "error");
     }
@@ -3184,6 +3418,7 @@ async function startStudentExam(mapelId) {
 
       stopKonfirmasiScheduleWatcher();
       saveStudentDraftToLocal(endMs);
+      touchStudentSessionHeartbeat(STATE.user.id, STATE.user.sekolah_id);
       startExamTimer();
       enterExamFullscreen();
       render();
@@ -3386,13 +3621,22 @@ async function executeSubmitExam(isAuto = false, autoReason = '') {
         waktu_selesai: nowIso
       };
 
-      await dbUpsert('hasil_ujian', payloadHasil, 'siswa_id,mapel_id');
+      const savedHasilRows = await dbUpsert('hasil_ujian', payloadHasil, 'siswa_id,mapel_id');
+      const savedHasilRow = (savedHasilRows && savedHasilRows[0]) || payloadHasil;
+      const hIdx = (STATE.hasilList || []).findIndex(
+        h => String(h.siswa_id) === String(STATE.user.id) && String(h.mapel_id) === String(mapel.id)
+      );
+      if (hIdx >= 0) STATE.hasilList[hIdx] = { ...STATE.hasilList[hIdx], ...savedHasilRow };
+      else STATE.hasilList.push(savedHasilRow);
 
       const jadwal = (STATE.jadwalList || []).find(j => String(j.mapel_id) === String(mapel.id));
       if (jadwal && jadwal.id) {
         await dbUpdate('jadwal_peserta', jadwal.id, { status_ujian: 'Selesai' }, STATE.user.sekolah_id);
         jadwal.status_ujian = 'Selesai';
       }
+
+      // Bersihkan token sesi aktif begitu ujian selesai agar tidak menyangkut saat sesi/hari berikutnya
+      await setStudentActiveSession(STATE.user.id, null, STATE.user.sekolah_id).catch(() => {});
 
       try { localStorage.removeItem(getDraftStorageKey(STATE.user.id, mapel.id)); } catch (_) {}
       STATE.lastResult = calc;
@@ -3500,6 +3744,7 @@ async function proktorBulkResetLockedLogins(fixedRuangId = null) {
   const enforceSchoolId = STATE.role === 'proktor' ? STATE.user.sekolah_id : null;
   const targets = getScopedJadwalList().filter(j => {
     if (j.status_ujian !== 'Terkunci') return false;
+    if (!isJadwalLiveActiveMapel(j)) return false;
     if (fixedRuangId && j.ruang_id !== fixedRuangId) return false;
     return true;
   });
@@ -3532,35 +3777,80 @@ async function proktorBulkResetLockedLogins(fixedRuangId = null) {
 async function proktorResetSesi(jadwalId, siswaId, mapelId) {
   const s = STATE.siswaList.find(x => String(x.id) === String(siswaId));
   const enforceSchoolId = STATE.role === 'proktor' ? STATE.user.sekolah_id : null;
+  const existingJadwal = (STATE.jadwalList || []).find(
+    x => (jadwalId && !String(jadwalId).startsWith('hasil_') && String(x.id) === String(jadwalId)) ||
+         (String(x.siswa_id) === String(siswaId) && String(x.mapel_id) === String(mapelId))
+  );
+  const targetSchoolId = enforceSchoolId || existingJadwal?.sekolah_id || s?.sekolah_id || null;
 
   askConfirm(
     "Konfirmasi Reset Sesi Ujian (Ulang dari Awal)",
     `PERHATIAN: Reset Sesi untuk ${s?.nama_lengkap || 'peserta ini'} akan menghapus jawaban & hasil ujian sebelumnya sehingga peserta mengulang dari nol. Lanjutkan?`,
     async () => {
-      await runWithBusyLock(`reset-sesi-${jadwalId}`, async () => {
+      await runWithBusyLock(`reset-sesi-${siswaId}-${mapelId}`, async () => {
         try {
-          await dbUpdate('jadwal_peserta', jadwalId, {
-            status_ujian: 'Belum Mulai',
-            pelanggaran: 0,
-            ...(STATE.cloudDraftColumnMissing ? {} : { draft_jawaban: null })
-          }, enforceSchoolId).catch(async () => {
-            await dbUpdate('jadwal_peserta', jadwalId, { status_ujian: 'Belum Mulai', pelanggaran: 0 }, enforceSchoolId);
-          });
-
-          const existingHasil = STATE.hasilList.find(h => String(h.siswa_id) === String(siswaId) && String(h.mapel_id) === String(mapelId));
-          if (existingHasil) {
-            await dbDelete('hasil_ujian', existingHasil.id, enforceSchoolId);
-            STATE.hasilList = STATE.hasilList.filter(h => String(h.id) !== String(existingHasil.id));
+          // 1. Wajib hapus hasil_ujian di database berdasarkan (siswa_id, mapel_id) agar status "Sudah Dikerjakan" terbuka
+          if (IS_PREVIEW) {
+            MOCK_DB.hasil_ujian = (MOCK_DB.hasil_ujian || []).filter(
+              h => !(String(h.siswa_id) === String(siswaId) && String(h.mapel_id) === String(mapelId) &&
+                (!enforceSchoolId || String(h.sekolah_id) === String(enforceSchoolId)))
+            );
+          } else if (sb) {
+            let delQ = sb.from('hasil_ujian').delete().eq('siswa_id', siswaId).eq('mapel_id', mapelId);
+            if (enforceSchoolId) delQ = delQ.eq('sekolah_id', enforceSchoolId);
+            const { error: errDelHasil } = await delQ;
+            if (errDelHasil) throw errDelHasil;
           }
+          STATE.hasilList = (STATE.hasilList || []).filter(
+            h => !(String(h.siswa_id) === String(siswaId) && String(h.mapel_id) === String(mapelId))
+          );
+
+          // 2. Reset jadwal_peserta jika ada, atau buat ulang otomatis jika barisnya sempat terhapus oleh Bersihkan Riwayat
+          const resetPayloadBase = {
+            sekolah_id: targetSchoolId,
+            siswa_id: siswaId,
+            mapel_id: mapelId,
+            ruang_id: existingJadwal?.ruang_id ?? s?.ruang_id ?? null,
+            sesi_id: existingJadwal?.sesi_id ?? s?.sesi_id ?? null,
+            status_ujian: 'Belum Mulai',
+            pelanggaran: 0
+          };
+          const resetPayloadWithDraft = STATE.cloudDraftColumnMissing
+            ? resetPayloadBase
+            : { ...resetPayloadBase, draft_jawaban: null };
+
+          let savedJadwal = null;
+          if (existingJadwal && existingJadwal.id) {
+            await dbUpdate('jadwal_peserta', existingJadwal.id, {
+              status_ujian: 'Belum Mulai',
+              pelanggaran: 0,
+              ...(STATE.cloudDraftColumnMissing ? {} : { draft_jawaban: null })
+            }, enforceSchoolId).catch(async () => {
+              await dbUpdate('jadwal_peserta', existingJadwal.id, { status_ujian: 'Belum Mulai', pelanggaran: 0 }, enforceSchoolId);
+            });
+            savedJadwal = { ...existingJadwal, status_ujian: 'Belum Mulai', pelanggaran: 0, draft_jawaban: null };
+          } else {
+            let upserted = [];
+            try {
+              upserted = await dbUpsert('jadwal_peserta', resetPayloadWithDraft, 'siswa_id,mapel_id');
+            } catch (_) {
+              upserted = await dbUpsert('jadwal_peserta', resetPayloadBase, 'siswa_id,mapel_id');
+            }
+            savedJadwal = (upserted && upserted[0]) || null;
+          }
+
           await setStudentActiveSession(siswaId, null, enforceSchoolId);
           try { localStorage.removeItem(getDraftStorageKey(siswaId, mapelId)); } catch (_) {}
 
-          const j = STATE.jadwalList.find(x => String(x.id) === String(jadwalId));
-          if (j) {
-            j.status_ujian = 'Belum Mulai';
-            j.pelanggaran = 0;
-            j.draft_jawaban = null;
+          if (savedJadwal) {
+            const jIdx = (STATE.jadwalList || []).findIndex(
+              x => String(x.id) === String(savedJadwal.id) ||
+                   (String(x.siswa_id) === String(siswaId) && String(x.mapel_id) === String(mapelId))
+            );
+            if (jIdx >= 0) STATE.jadwalList[jIdx] = savedJadwal;
+            else STATE.jadwalList.push(savedJadwal);
           }
+
           render();
           notify(`Sesi ujian ${s?.nama_lengkap || 'peserta'} berhasil di-reset dari awal.`, "success");
         } catch (err) {
@@ -3569,6 +3859,51 @@ async function proktorResetSesi(jadwalId, siswaId, mapelId) {
       });
     },
     "Ya, Reset Sesi",
+    true
+  );
+}
+
+function isJadwalLiveActiveMapel(j) {
+  if (!j || !j.mapel_id) return false;
+  const mapel = (STATE.mapelList || []).find(m => String(m.id) === String(j.mapel_id));
+  if (!mapel) return false;
+  if (String(mapel.status || '').toLowerCase() !== 'aktif') return false;
+  const guard = evaluateMapelAccessGuard(mapel);
+  if (guard.blocked && !guard.notStartedYet) return false;
+  return true;
+}
+
+async function clearMonitoringHistory(fixedRuangId = null) {
+  const enforceSchoolId = STATE.role === 'proktor' ? STATE.user.sekolah_id : null;
+  const targets = getScopedJadwalList().filter(j => {
+    if (fixedRuangId && j.ruang_id !== fixedRuangId) return false;
+    if (!fixedRuangId && STATE.selectedRuangFilter !== 'Semua' && j.ruang_id !== STATE.selectedRuangFilter) return false;
+    return j.status_ujian === 'Selesai' || !isJadwalLiveActiveMapel(j);
+  });
+
+  if (!targets.length) {
+    return notify("Tidak ada riwayat peserta selesai atau ujian berakhir untuk dibersihkan.", "info");
+  }
+
+  askConfirm(
+    "Bersihkan Riwayat Status Peserta Live",
+    `Hapus ${targets.length} catatan riwayat monitoring (peserta yang sudah selesai atau dari paket ujian yang ditutup/berakhir)? Bank Soal dan Rekap Nilai siswa TIDAK akan terhapus.`,
+    async () => {
+      await runWithBusyLock('clear-monitoring-history', async () => {
+        try {
+          const targetIds = targets.map(j => j.id).filter(Boolean);
+          await dbDelete('jadwal_peserta', targetIds, enforceSchoolId);
+          const idSet = new Set(targetIds.map(String));
+          STATE.jadwalList = (STATE.jadwalList || []).filter(j => !idSet.has(String(j.id)));
+          STATE.showFinishedMonitoring = false;
+          render();
+          notify(`${targetIds.length} riwayat monitoring berhasil dibersihkan. Bank Soal & Rekap Nilai tetap aman.`, "success");
+        } catch (err) {
+          notify("Gagal membersihkan riwayat monitoring: " + err.message, "error");
+        }
+      });
+    },
+    "Ya, Bersihkan Riwayat",
     true
   );
 }
@@ -3595,32 +3930,95 @@ async function updateTokenSekolah(e) {
 
 async function savePortalLoginLogo(e) {
   e.preventDefault();
+  if (STATE.role !== 'admin') {
+    return notify("Pengaturan tampilan Portal Login Awal hanya dapat diubah oleh Administrator.", "error");
+  }
   const fd = new FormData(e.target);
   const url = String(fd.get('portal_logo_url') || '').trim();
+  const portalName = String(fd.get('portal_name') || 'UJIAKU').trim() || 'UJIAKU';
   try {
-    try { localStorage.setItem('cbt_portal_login_logo', url); } catch (_) {}
-    if (STATE.sekolahList.length > 0) {
-      await dbUpdate('pengaturan_sekolah', STATE.sekolahList[0].id, { portal_logo_url: url }).catch(() => {});
-      STATE.sekolahList[0].portal_logo_url = url;
+    try {
+      localStorage.setItem('cbt_portal_login_logo', url);
+      localStorage.setItem('cbt_portal_login_name', portalName);
+    } catch (_) {}
+
+    let nameColumnMissing = false;
+    const allSchoolIds = (STATE.sekolahList || []).map(sk => sk.id).filter(Boolean);
+    if (IS_PREVIEW) {
+      (MOCK_DB.pengaturan_sekolah || []).forEach(sk => {
+        sk.portal_logo_url = url;
+        sk.portal_name = portalName;
+      });
+    } else if (sb && allSchoolIds.length > 0) {
+      for (const batchIds of chunkArray(allSchoolIds, CHUNK_SIZE)) {
+        const { error } = await sb.from('pengaturan_sekolah')
+          .update({ portal_logo_url: url, portal_name: portalName })
+          .in('id', batchIds);
+        if (error) {
+          const msg = String(error.message || '');
+          if (msg.includes('portal_name') || msg.includes('schema cache')) {
+            nameColumnMissing = true;
+            const { error: errLogoOnly } = await sb.from('pengaturan_sekolah')
+              .update({ portal_logo_url: url })
+              .in('id', batchIds);
+            if (errLogoOnly) throw errLogoOnly;
+          } else {
+            throw error;
+          }
+        }
+      }
     }
+    STATE.sekolahList.forEach(sk => {
+      sk.portal_logo_url = url;
+      sk.portal_name = portalName;
+    });
     render();
-    notify("Logo Portal Login Awal berhasil disimpan.", "success");
+    if (nameColumnMissing) {
+      notify(`Nama Portal "${portalName}" & Logo tersimpan lokal. Jalankan Skrip Update SQL Supabase agar sinkron di semua perangkat.`, "info");
+    } else {
+      notify(`Tampilan Portal Login Awal ("${portalName}") berhasil disimpan.`, "success");
+    }
   } catch (err) {
-    notify("Gagal menyimpan logo portal: " + err.message, "error");
+    notify("Gagal menyimpan tampilan portal login: " + err.message, "error");
   }
 }
 
 async function resetPortalLoginLogo() {
+  if (STATE.role !== 'admin') {
+    return notify("Pengaturan tampilan Portal Login Awal hanya dapat diubah oleh Administrator.", "error");
+  }
   try {
-    try { localStorage.removeItem('cbt_portal_login_logo'); } catch (_) {}
-    if (STATE.sekolahList.length > 0) {
-      await dbUpdate('pengaturan_sekolah', STATE.sekolahList[0].id, { portal_logo_url: '' }).catch(() => {});
-      STATE.sekolahList.forEach(sk => { sk.portal_logo_url = ''; });
+    try {
+      localStorage.removeItem('cbt_portal_login_logo');
+      localStorage.removeItem('cbt_portal_login_name');
+    } catch (_) {}
+    const allSchoolIds = (STATE.sekolahList || []).map(sk => sk.id).filter(Boolean);
+    if (IS_PREVIEW) {
+      (MOCK_DB.pengaturan_sekolah || []).forEach(sk => {
+        sk.portal_logo_url = '';
+        sk.portal_name = 'UJIAKU';
+      });
+    } else if (sb && allSchoolIds.length > 0) {
+      for (const batchIds of chunkArray(allSchoolIds, CHUNK_SIZE)) {
+        const { error } = await sb.from('pengaturan_sekolah')
+          .update({ portal_logo_url: '', portal_name: 'UJIAKU' })
+          .in('id', batchIds);
+        if (error) {
+          await sb.from('pengaturan_sekolah')
+            .update({ portal_logo_url: '' })
+            .in('id', batchIds)
+            .catch(() => {});
+        }
+      }
     }
+    STATE.sekolahList.forEach(sk => {
+      sk.portal_logo_url = '';
+      sk.portal_name = 'UJIAKU';
+    });
     render();
-    notify("Logo Portal Login dikembalikan ke bawaan.", "info");
+    notify("Logo & Nama Portal Login dikembalikan ke bawaan (UJIAKU).", "info");
   } catch (err) {
-    notify("Gagal reset logo portal: " + err.message, "error");
+    notify("Gagal reset tampilan portal login: " + err.message, "error");
   }
 }
 
@@ -4119,7 +4517,8 @@ async function saveKoreksiUraian(e, hasilId) {
   STATE.soalList.forEach(q => {
     const det = existing[q.id] || {};
     answersMap[q.id] = det.jawaban;
-    if (q.jenis_soal === 'URAIAN') {
+    const jenis = String(q.jenis_soal || '').trim().toUpperCase();
+    if (jenis === 'URAIAN' || jenis === 'ISIAN') {
       const val = fd.get(`skor_${q.id}`);
       if (val !== null && val !== '') {
         existing[q.id] = { ...det, skor_manual: Number(val) };
@@ -5205,6 +5604,8 @@ function renderHeaderPusdatin(subtitle, rightHtml = '') {
 
 function renderLoginScreen() {
   const initLogo = getPortalLoginLogo();
+  const portalName = getPortalLoginName();
+  const tokenWajib = isTokenRequiredGlobal();
   const tab = STATE.loginTab === 'pengelola' || STATE.loginTab === 'admin' || STATE.loginTab === 'proktor'
     ? 'pengelola'
     : 'siswa';
@@ -5223,7 +5624,7 @@ function renderLoginScreen() {
                   alt="Logo CBT" class="w-full h-full object-contain rounded-full" />
               </div>
               <div class="min-w-0">
-                <h1 class="text-sm sm:text-base font-extrabold tracking-wide uppercase leading-tight truncate">PUSDATIN • UJIAKU</h1>
+                <h1 class="text-sm sm:text-base font-extrabold tracking-wide uppercase leading-tight truncate">PUSDATIN • ${esc(portalName)}</h1>
                 <p class="text-[11px] sm:text-xs text-blue-100/90 font-medium tracking-wider uppercase truncate">APLIKASI CBT MULTI-SEKOLAH</p>
               </div>
             </div>
@@ -5266,7 +5667,9 @@ function renderLoginScreen() {
               </h2>
               <p class="text-xs text-slate-500 mt-1.5 leading-relaxed">
                 ${isSiswa
-                  ? 'Masuk menggunakan NISN / Username, Password, dan Token Ujian Sekolah Anda.'
+                  ? (tokenWajib
+                      ? 'Masuk menggunakan NISN / Username, Password, dan Token Ujian Sekolah Anda.'
+                      : 'Masuk menggunakan NISN / Username dan Password Anda (Mode Bebas Token Aktif).')
                   : 'Masuk menggunakan Email Administrator atau Username Proktor / Penelaah Bank Soal.'}
               </p>
             </div>
@@ -5289,11 +5692,13 @@ function renderLoginScreen() {
                     </button>
                   </div>
                 </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 mb-1.5">Token Ujian Sekolah</label>
-                  <input name="token" required placeholder="Masukkan Token Sekolah"
-                    class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50/70 text-sm font-bold text-slate-900 uppercase tracking-widest placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:bg-white focus:border-[#0A66FF] focus:ring-2 focus:ring-blue-500/20 outline-none transition" />
-                </div>
+                ${tokenWajib ? `
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1.5">Token Ujian Sekolah</label>
+                    <input name="token" required placeholder="Masukkan Token Sekolah"
+                      class="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50/70 text-sm font-bold text-slate-900 uppercase tracking-widest placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-400 focus:bg-white focus:border-[#0A66FF] focus:ring-2 focus:ring-blue-500/20 outline-none transition" />
+                  </div>
+                ` : ''}
               ` : `
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 mb-1.5">Email Admin / Username Proktor</label>
@@ -5337,7 +5742,7 @@ function renderLoginScreen() {
       </div>
 
       <footer class="text-center py-4 text-[11px] text-slate-400">
-        &copy; 2026 <strong class="text-slate-600">UJIAKU CBT</strong> • Platform Asesmen Multi-Sekolah oleh <strong class="text-slate-600">alfian tech</strong>
+        &copy; 2026 <strong class="text-slate-600">${esc(portalName)} CBT</strong> • Platform Asesmen Multi-Sekolah oleh <strong class="text-slate-600">alfian tech</strong>
       </footer>
     </div>
   `;
@@ -5394,7 +5799,9 @@ function renderSiswaPortal() {
                 </div>
                 <div class="flex justify-between py-2">
                   <span class="text-slate-500">Token Aktif</span>
-                  <span class="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 font-extrabold">${esc(sek.token_aktif)}</span>
+                  ${isTokenRequiredGlobal()
+                    ? `<span class="px-2.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 font-extrabold">${esc(sek.token_aktif)}</span>`
+                    : `<span class="px-2.5 py-0.5 rounded-lg bg-slate-100 text-slate-600 font-extrabold">Bebas Token (OFF)</span>`}
                 </div>
               </div>
 
@@ -5832,9 +6239,12 @@ function renderProktorPortal() {
 
       <aside class="desktop-sidebar no-print glass-panel border-r border-slate-200 flex-col justify-between p-4">
         <div class="space-y-1.5">
-          <div class="p-3 rounded-2xl bg-blue-50/80 border border-blue-100 mb-3">
-            <div class="text-[10px] font-extrabold text-blue-700 uppercase">Token Sekolah Anda</div>
-            <div class="text-lg font-extrabold text-blue-950 tracking-widest mt-0.5">${esc(sek.token_aktif || '-')}</div>
+          <div class="p-3 rounded-2xl ${isTokenRequiredGlobal() ? 'bg-blue-50/80 border-blue-100' : 'bg-slate-50 border-slate-200'} border mb-3">
+            <div class="text-[10px] font-extrabold ${isTokenRequiredGlobal() ? 'text-blue-700' : 'text-slate-500'} uppercase">Token Sekolah Anda</div>
+            ${isTokenRequiredGlobal()
+              ? `<div class="text-lg font-extrabold text-blue-950 tracking-widest mt-0.5">${esc(sek.token_aktif || '-')}</div>`
+              : `<div class="text-xs font-extrabold text-slate-700 mt-1">NONAKTIF (Bebas Token)</div>
+                 <div class="text-[10px] text-slate-500 mt-0.5">Kode tersimpan: ${esc(sek.token_aktif || '-')}</div>`}
           </div>
           <button onclick="CBT.setProktorTab('monitoring')"
             class="w-full px-3.5 py-2.5 rounded-xl text-left text-xs font-extrabold transition ${STATE.proktorTab==='monitoring' ? 'bg-blue-700 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}">
@@ -5901,18 +6311,56 @@ function renderPenelaahPortal() {
 
 function renderMonitoringSection(fixedRuangId = null) {
   const scopedJadwal = getScopedJadwalList();
-  const rows = scopedJadwal.filter(j => {
+  const allRoomRows = scopedJadwal.filter(j => {
     if (fixedRuangId && j.ruang_id !== fixedRuangId) return false;
     if (!fixedRuangId && STATE.selectedRuangFilter !== 'Semua' && j.ruang_id !== STATE.selectedRuangFilter) return false;
     return true;
   });
 
+  const activeJadwalRows = allRoomRows.filter(isJadwalLiveActiveMapel);
+  const staleRows = allRoomRows.filter(j => !isJadwalLiveActiveMapel(j));
+
+  // Gabungkan siswa yang sudah memiliki hasil_ujian pada paket aktif jika baris jadwal_peserta sempat dibersihkan
+  const activeKeySet = new Set(activeJadwalRows.map(j => `${j.siswa_id}_${j.mapel_id}`));
+  const sidFilter = getEffectiveSchoolFilter();
+  const orphanFinishedRows = (STATE.hasilList || []).reduce((acc, h) => {
+    if (!h || !h.siswa_id || !h.mapel_id) return acc;
+    const key = `${h.siswa_id}_${h.mapel_id}`;
+    if (activeKeySet.has(key)) return acc;
+    if (!isJadwalLiveActiveMapel({ mapel_id: h.mapel_id })) return acc;
+    const s = (STATE.siswaList || []).find(x => String(x.id) === String(h.siswa_id));
+    const rowSchoolId = h.sekolah_id || s?.sekolah_id || '';
+    if (sidFilter && sidFilter !== 'ALL' && String(rowSchoolId) !== String(sidFilter)) return acc;
+    const rowRuangId = s?.ruang_id || null;
+    if (fixedRuangId && rowRuangId !== fixedRuangId) return acc;
+    if (!fixedRuangId && STATE.selectedRuangFilter !== 'Semua' && rowRuangId !== STATE.selectedRuangFilter) return acc;
+    activeKeySet.add(key);
+    acc.push({
+      id: `hasil_${h.id}`,
+      _fromHasil: true,
+      sekolah_id: rowSchoolId,
+      siswa_id: h.siswa_id,
+      mapel_id: h.mapel_id,
+      ruang_id: rowRuangId,
+      sesi_id: s?.sesi_id || null,
+      status_ujian: 'Selesai',
+      pelanggaran: 0
+    });
+    return acc;
+  }, []);
+
+  const activeRows = [...activeJadwalRows, ...orphanFinishedRows];
+
   const stats = {
-    belum: rows.filter(r => r.status_ujian === 'Belum Mulai').length,
-    sedang: rows.filter(r => r.status_ujian === 'Sedang Mengerjakan').length,
-    terkunci: rows.filter(r => r.status_ujian === 'Terkunci').length,
-    selesai: rows.filter(r => r.status_ujian === 'Selesai').length
+    belum: activeRows.filter(r => r.status_ujian === 'Belum Mulai').length,
+    sedang: activeRows.filter(r => r.status_ujian === 'Sedang Mengerjakan').length,
+    terkunci: activeRows.filter(r => r.status_ujian === 'Terkunci').length,
+    selesai: activeRows.filter(r => r.status_ujian === 'Selesai').length
   };
+  const cleanableCount = activeJadwalRows.filter(r => r.status_ujian === 'Selesai').length + staleRows.length;
+  const rows = STATE.showFinishedMonitoring
+    ? activeRows
+    : activeRows.filter(r => r.status_ujian !== 'Selesai');
   const isAdmin = STATE.role === 'admin';
   const acCfg = getAntiCheatConfig();
 
@@ -5972,6 +6420,21 @@ function renderMonitoringSection(fixedRuangId = null) {
                 🔓 Reset Login Terkunci (${stats.terkunci})
               </button>
             ` : ''}
+            ${stats.selesai > 0 ? `
+              <button type="button" onclick="CBT.toggleShowFinishedMonitoring()"
+                class="px-3.5 py-2 rounded-xl text-xs font-extrabold transition border ${STATE.showFinishedMonitoring
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'}">
+                ${STATE.showFinishedMonitoring ? `🙈 Sembunyikan Selesai (${stats.selesai})` : `👁 Lihat Selesai (${stats.selesai})`}
+              </button>
+            ` : ''}
+            ${cleanableCount > 0 ? `
+              <button type="button" onclick="CBT.clearMonitoringHistory(${fixedRuangId ? `'${fixedRuangId}'` : 'null'})"
+                title="Bersihkan riwayat peserta selesai/ujian berakhir tanpa menghapus Bank Soal & Rekap Nilai"
+                class="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-extrabold transition">
+                🗑 Bersihkan Riwayat (${cleanableCount})
+              </button>
+            ` : ''}
             <button onclick="CBT.refreshData()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-extrabold text-slate-700">↻ Refresh Data</button>
           </div>
         </div>
@@ -5991,7 +6454,11 @@ function renderMonitoringSection(fixedRuangId = null) {
             </thead>
             <tbody class="divide-y divide-slate-100">
               ${rows.length === 0 ? `
-                <tr><td colspan="7" class="p-6 text-center text-slate-400">Belum ada peserta terjadwal pada cakupan sekolah/ruang ini.</td></tr>
+                <tr><td colspan="7" class="p-6 text-center text-slate-400">
+                  ${stats.selesai > 0 && !STATE.showFinishedMonitoring
+                    ? `Seluruh peserta aktif telah selesai ujian. Klik <strong>Lihat Selesai (${stats.selesai})</strong> untuk meninjau atau melakukan <strong>Reset Sesi</strong>.`
+                    : `Belum ada peserta aktif terjadwal pada cakupan sekolah/ruang ini.`}
+                </td></tr>
               ` : rows.map(j => {
                 const s = STATE.siswaList.find(x => x.id === j.siswa_id) || {};
                 const sek = getSekolahById(j.sekolah_id || s.sekolah_id);
@@ -6069,8 +6536,12 @@ function renderAdminPortal() {
           `).join('')}
         </select>
         ${STATE.activeSekolahId !== 'ALL' && activeSek?.token_aktif ? `
-          <span class="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-extrabold hidden md:inline">TOKEN: ${esc(activeSek.token_aktif)}</span>
-        ` : ''}
+          ${isTokenRequiredGlobal()
+            ? `<span class="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-extrabold hidden md:inline">TOKEN: ${esc(activeSek.token_aktif)}</span>`
+            : `<span class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700 text-xs font-extrabold hidden md:inline">TOKEN: NONAKTIF</span>`}
+        ` : (!isTokenRequiredGlobal() ? `
+          <span class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700 text-xs font-extrabold hidden md:inline">TOKEN: NONAKTIF</span>
+        ` : '')}
         <button onclick="CBT.logout()" class="px-3 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-bold shadow">Logout</button>
       `)}
 
@@ -6140,14 +6611,32 @@ function renderAdminContent() {
     const selectedSek = (STATE.activeSekolahId && STATE.activeSekolahId !== 'ALL')
       ? getSekolahById(STATE.activeSekolahId)
       : (STATE.sekolahList[0] || null);
+    const tokenWajib = isTokenRequiredGlobal();
     return `
       <div class="space-y-4">
         <div class="glass-panel rounded-2xl p-5 shadow-sm">
-          <h2 class="text-base font-extrabold text-slate-900 mb-3">Kontrol Token Ujian per Sekolah (NPSN)</h2>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="text-base font-extrabold text-slate-900">Kontrol Token Ujian per Sekolah (NPSN)</h2>
+              <p class="text-[11px] text-slate-500 mt-0.5">
+                ${tokenWajib
+                  ? 'Aktif — Siswa di seluruh lembaga wajib memasukkan token sekolah saat login.'
+                  : 'Nonaktif (Mode Bebas Token) — Siswa di seluruh lembaga cukup login dengan Username & Password.'}
+              </p>
+            </div>
+            <button type="button" role="switch" aria-checked="${tokenWajib}" onclick="CBT.toggleGlobalToken()"
+              title="${tokenWajib ? 'Klik untuk menonaktifkan kewajiban token bagi seluruh lembaga' : 'Klik untuk mengaktifkan kewajiban token bagi seluruh lembaga'}"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold transition shrink-0 cursor-pointer border ${tokenWajib
+                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                : 'bg-slate-200 hover:bg-slate-300 text-slate-700 border-slate-300'}">
+              <span class="w-2.5 h-2.5 rounded-full ${tokenWajib ? 'bg-white' : 'bg-slate-500'}"></span>
+              <span>Token Ujian: ${tokenWajib ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
           ${STATE.sekolahList.length === 0 ? `
             <p class="text-xs text-slate-500">Belum ada sekolah terdaftar. Silakan tambahkan sekolah melalui menu <strong>Master Sekolah (NPSN)</strong>.</p>
           ` : `
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 transition ${tokenWajib ? '' : 'opacity-60'}">
               ${STATE.sekolahList.map(sk => `
                 <form onsubmit="CBT.updateToken(event)" class="p-3.5 rounded-2xl border border-slate-200 bg-white flex items-center justify-between gap-2">
                   <input type="hidden" name="sekolah_id" value="${sk.id}" />
@@ -6169,7 +6658,7 @@ function renderAdminContent() {
         <form id="form-portal-logo" onsubmit="CBT.savePortalLoginLogo(event)" class="glass-panel rounded-2xl p-5 shadow-sm space-y-3 text-xs border-blue-200/80">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
             <div>
-              <h3 class="text-sm font-extrabold text-slate-900">Logo Portal Login Awal (Umum — Bukan Logo Sekolah)</h3>
+              <h3 class="text-sm font-extrabold text-slate-900">Logo &amp; Nama Portal Login Awal (Umum — Bukan Logo Sekolah)</h3>
               <p class="text-[11px] text-slate-500">Hanya tampil di halaman Login Awal untuk semua sekolah. Setelah login, logo otomatis berganti ke logo sekolah masing-masing.</p>
             </div>
             <label class="px-3 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold text-[11px] cursor-pointer shrink-0">
@@ -6183,17 +6672,25 @@ function renderAdminContent() {
                 onerror="this.onerror=null;this.src='${DEFAULT_SHIELD_SVG}'"
                 alt="Preview Logo Portal Login" class="w-full h-full object-contain" />
             </div>
-            <div class="flex-1 w-full space-y-1.5">
-              <label class="font-bold text-slate-700 block">URL Logo Portal Login (Disarankan URL eksternal agar hemat kuota Egress)</label>
-              <input name="portal_logo_url" value="${esc(getPortalLoginLogoRaw())}"
-                oninput="CBT.onSchoolLogoInput('portal-login', this.value)"
-                placeholder="https://.../logo-ujiaku.png (kosongkan untuk logo bawaan CBT)"
-                class="w-full px-3 py-2 rounded-xl border bg-white" />
+            <div class="flex-1 w-full grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div class="sm:col-span-5 space-y-1">
+                <label class="font-bold text-slate-700 block">Nama Portal Login (Pengganti "UJIAKU")</label>
+                <input name="portal_name" value="${esc(getPortalLoginName())}" required
+                  placeholder="Contoh: UJIAKU / TRYOUT TKA / ANBK"
+                  class="w-full px-3 py-2 rounded-xl border bg-white font-extrabold uppercase" />
+              </div>
+              <div class="sm:col-span-7 space-y-1">
+                <label class="font-bold text-slate-700 block">URL Logo Portal Login (Disarankan URL eksternal agar hemat kuota Egress)</label>
+                <input name="portal_logo_url" value="${esc(getPortalLoginLogoRaw())}"
+                  oninput="CBT.onSchoolLogoInput('portal-login', this.value)"
+                  placeholder="https://.../logo-portal.png (kosongkan untuk logo bawaan CBT)"
+                  class="w-full px-3 py-2 rounded-xl border bg-white" />
+              </div>
             </div>
           </div>
           <div class="flex flex-wrap justify-end gap-2">
             <button type="button" onclick="CBT.resetPortalLoginLogo()" class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Reset Bawaan</button>
-            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold shadow">Simpan Logo Login</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold shadow">Simpan Tampilan Login</button>
           </div>
         </form>
 
@@ -6725,8 +7222,8 @@ function renderAdminContent() {
                           ${esc(cakupanLabel)}
                         </span>
                       </div>
-                      <span class="px-2.5 py-0.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-mono text-[11px] font-extrabold">
-                        TOKEN: ${esc(tokenLabel)}
+                      <span class="px-2.5 py-0.5 rounded-lg ${isTokenRequiredGlobal() ? 'bg-blue-50 border border-blue-200 text-blue-800' : 'bg-slate-100 border border-slate-200 text-slate-500'} font-mono text-[11px] font-extrabold">
+                        ${isTokenRequiredGlobal() ? `TOKEN: ${esc(tokenLabel)}` : 'BEBAS TOKEN (OFF)'}
                       </span>
                     </div>
 
@@ -6946,7 +7443,7 @@ function renderAdminContent() {
       <div class="space-y-4">
         <div class="glass-panel rounded-2xl p-5 shadow-sm">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <h2 class="text-base font-extrabold text-slate-900">Rekap Nilai & Koreksi Soal Uraian</h2>
+            <h2 class="text-base font-extrabold text-slate-900">Rekap Nilai &amp; Koreksi Soal Isian / Uraian</h2>
             <div class="flex flex-wrap gap-2">
               <select onchange="CBT.selectMapelHasil(this.value)" class="px-2.5 py-1.5 rounded-xl border text-xs bg-white font-bold">
                 <option value="Semua">Semua Paket Ujian</option>
@@ -6988,6 +7485,9 @@ function renderAdminContent() {
                   const s = STATE.siswaList.find(x => x.id === h.siswa_id) || {};
                   const sek = getSekolahById(h.sekolah_id || s.sekolah_id);
                   const m = STATE.mapelList.find(x => x.id === h.mapel_id) || {};
+                  const relatedJadwal = (STATE.jadwalList || []).find(
+                    j => String(j.siswa_id) === String(h.siswa_id) && String(j.mapel_id) === String(h.mapel_id)
+                  );
                   return `
                     <tr>
                       <td class="p-3 font-bold text-[10px]">${esc(sek.nama_sekolah)}</td>
@@ -6996,8 +7496,9 @@ function renderAdminContent() {
                       <td class="p-3 font-mono">${h.jumlah_benar} / ${h.jumlah_parsial} / ${h.jumlah_salah} / ${h.jumlah_kosong}</td>
                       <td class="p-3 font-extrabold text-sm text-blue-700">${h.skor_akhir}</td>
                       <td class="p-3"><span class="px-2 py-0.5 rounded font-bold ${h.status==='Selesai'?'bg-emerald-100 text-emerald-800':'bg-amber-100 text-amber-800'}">${esc(h.status)}</span></td>
-                      <td class="p-3 no-print">
-                        <button onclick="CBT.openKoreksi('${h.id}', '${h.mapel_id}')" class="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 font-bold">Koreksi / Rincian</button>
+                      <td class="p-3 no-print whitespace-nowrap space-x-1">
+                        <button onclick="CBT.openKoreksi('${h.id}', '${h.mapel_id}')" class="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold">Koreksi / Rincian</button>
+                        <button type="button" onclick="CBT.resetSesi('${relatedJadwal?.id || ''}', '${h.siswa_id}', '${h.mapel_id}')" class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold">Reset Sesi</button>
                       </td>
                     </tr>
                   `;
@@ -7033,29 +7534,57 @@ function renderAdminContent() {
           <div class="fixed inset-0 bg-slate-900/60 z-50 flex items-center justify-center p-4 overflow-y-auto">
             <div class="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
               <div class="flex justify-between items-center pb-3 border-b mb-4">
-                <h3 class="font-extrabold text-slate-900">Rincian Jawaban & Koreksi Esai</h3>
+                <h3 class="font-extrabold text-slate-900">Rincian Jawaban &amp; Koreksi Isian / Esai</h3>
                 <button onclick="CBT.closeKoreksi()" class="font-bold text-slate-500 px-2">✕</button>
               </div>
               <form onsubmit="CBT.saveKoreksi(event, '${koreksiTarget.id}')" class="space-y-3 text-xs">
                 ${STATE.soalList.map(q => {
                   const det = (koreksiTarget.detail_jawaban || {})[q.id] || {};
+                  const jenisNorm = String(q.jenis_soal || '').trim().toUpperCase();
+                  const isUraian = jenisNorm === 'URAIAN';
+                  const isIsian = jenisNorm === 'ISIAN';
+                  const isManualGradable = isUraian || isIsian;
+                  const maxBobot = Number(q.bobot) || 1;
+                  const halfBobot = Number((maxBobot / 2).toFixed(2));
+                  const currentVal = det.skor_manual ?? det.skor ?? 0;
+                  const cardCls = isUraian
+                    ? 'border-amber-300 bg-amber-50/40'
+                    : (isIsian ? 'border-blue-200 bg-blue-50/30' : 'border-slate-200');
                   return `
-                    <div class="p-3.5 rounded-2xl border ${q.jenis_soal==='URAIAN'?'border-amber-300 bg-amber-50/40':'border-slate-200'}">
+                    <div class="p-3.5 rounded-2xl border ${cardCls}">
                       <div class="flex justify-between font-bold mb-1">
-                        <span>No. ${q.nomor_urut} (${q.jenis_soal})</span>
-                        <span>Skor: ${det.skor ?? 0} / ${q.bobot} (${esc(det.status || '-')})</span>
+                        <span>No. ${q.nomor_urut} (${esc(q.jenis_soal)})</span>
+                        <span id="koreksi-badge-${esc(q.id)}">Skor: ${det.skor ?? 0} / ${maxBobot} (${esc(det.status || '-')})</span>
                       </div>
                       <div class="text-slate-700 mb-2">${renderRichText(q.pertanyaan)}</div>
                       <div class="bg-white p-2.5 rounded-xl border text-slate-800">
                         <strong>Jawaban Siswa:</strong> ${esc(typeof det.jawaban === 'object' ? JSON.stringify(det.jawaban) : (det.jawaban || '(Kosong)'))}
                       </div>
-                      ${q.jenis_soal === 'URAIAN' ? `
-                        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 bg-amber-100/70 p-2.5 rounded-xl">
-                          <span class="text-amber-950"><strong>Pedoman:</strong> ${esc(q.opsi_jawaban?.pedoman || q.kunci_jawaban)}</span>
-                          <div class="flex items-center gap-1.5">
-                            <label class="font-bold">Input Skor (0 - ${q.bobot}):</label>
-                            <input type="number" step="0.5" min="0" max="${q.bobot}" name="skor_${q.id}" value="${det.skor_manual ?? det.skor ?? 0}"
-                              class="w-20 px-2 py-1 rounded-lg border bg-white font-bold" />
+                      ${isManualGradable ? `
+                        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 ${isUraian ? 'bg-amber-100/70' : 'bg-blue-50/90 border border-blue-200/80'} p-2.5 rounded-xl">
+                          <span class="${isUraian ? 'text-amber-950' : 'text-blue-950'}">
+                            <strong>${isUraian ? 'Pedoman' : 'Kunci'}:</strong> ${esc(isUraian ? (q.opsi_jawaban?.pedoman || q.kunci_jawaban || '-') : (q.kunci_jawaban || '-'))}
+                          </span>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" onclick="CBT.setQuickKoreksiScore('${esc(q.id)}', 0, ${maxBobot})"
+                              class="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-bold transition">
+                              Salah (0)
+                            </button>
+                            <button type="button" onclick="CBT.setQuickKoreksiScore('${esc(q.id)}', ${halfBobot}, ${maxBobot})"
+                              class="px-2 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition">
+                              Parsial (${halfBobot})
+                            </button>
+                            <button type="button" onclick="CBT.setQuickKoreksiScore('${esc(q.id)}', ${maxBobot}, ${maxBobot})"
+                              class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition">
+                              Benar (${maxBobot})
+                            </button>
+                            <label class="font-bold ml-1">Skor (0 - ${maxBobot}):</label>
+                            <input type="number" step="any" min="0" max="${maxBobot}"
+                              id="koreksi-skor-${esc(q.id)}"
+                              name="skor_${esc(q.id)}"
+                              value="${currentVal}"
+                              oninput="CBT.onKoreksiScoreInput('${esc(q.id)}', this.value, ${maxBobot})"
+                              class="w-20 px-2 py-1 rounded-lg border border-slate-300 bg-white font-bold text-center" />
                           </div>
                         </div>
                       ` : ''}
@@ -7064,7 +7593,7 @@ function renderAdminContent() {
                 }).join('')}
                 <div class="flex justify-end gap-2 pt-3 border-t">
                   <button type="button" onclick="CBT.closeKoreksi()" class="px-4 py-2 rounded-xl border font-bold">Tutup</button>
-                  <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 text-white font-bold">Simpan Koreksi & Hitung Ulang Nilai</button>
+                  <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 text-white font-bold">Simpan Koreksi &amp; Hitung Ulang Nilai</button>
                 </div>
               </form>
             </div>
@@ -7630,9 +8159,11 @@ CREATE TABLE IF NOT EXISTS public.pengaturan_sekolah (
     kecamatan TEXT DEFAULT '',
     logo_url TEXT DEFAULT '',
     portal_logo_url TEXT DEFAULT '',
+    portal_name TEXT DEFAULT 'UJIAKU',
     app_badge TEXT DEFAULT 'PUSDATIN • ANBK',
     app_subtitle TEXT DEFAULT 'Sistem Asesmen Berbasis Komputer',
     token_aktif TEXT NOT NULL DEFAULT 'SAS2026',
+    token_enabled BOOLEAN NOT NULL DEFAULT true,
     tanggal_ujian TEXT DEFAULT '2026-11-25',
     anticheat_enabled BOOLEAN NOT NULL DEFAULT true,
     anticheat_max_pelanggaran INTEGER NOT NULL DEFAULT 3,
@@ -7641,6 +8172,8 @@ CREATE TABLE IF NOT EXISTS public.pengaturan_sekolah (
 );
 
 ALTER TABLE public.pengaturan_sekolah ADD COLUMN IF NOT EXISTS portal_logo_url TEXT DEFAULT '';
+ALTER TABLE public.pengaturan_sekolah ADD COLUMN IF NOT EXISTS portal_name TEXT DEFAULT 'UJIAKU';
+ALTER TABLE public.pengaturan_sekolah ADD COLUMN IF NOT EXISTS token_enabled BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE public.pengaturan_sekolah ADD COLUMN IF NOT EXISTS anticheat_enabled BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE public.pengaturan_sekolah ADD COLUMN IF NOT EXISTS anticheat_max_pelanggaran INTEGER NOT NULL DEFAULT 3;
 
@@ -8295,6 +8828,9 @@ window.CBT = {
   backToKonfirmasi: async () => {
     STATE.activeExamMapel = null;
     STATE.siswaStep = 'konfirmasi';
+    if (STATE.user?.id && !STATE.user.active_session_token) {
+      await setStudentActiveSession(STATE.user.id, getOrCreateDeviceId(), STATE.user.sekolah_id).catch(() => {});
+    }
     await refreshStudentKonfirmasiData(true);
   },
   startExam: startStudentExam,
@@ -8327,6 +8863,8 @@ window.CBT = {
   unlockLogin: proktorResetLogin,
   bulkResetLogin: proktorBulkResetLockedLogins,
   resetSesi: proktorResetSesi,
+  toggleShowFinishedMonitoring: () => { STATE.showFinishedMonitoring = !STATE.showFinishedMonitoring; render(); },
+  clearMonitoringHistory,
   toggleAntiCheat: () => {
     if (STATE.role !== 'admin') return notify("Pengaturan Anti-Cheat hanya dapat diubah oleh akun Administrator.", "error");
     const cur = getAntiCheatConfig();
@@ -8370,6 +8908,10 @@ window.CBT = {
   toggleMoreMenu: (val) => { STATE.mobileMoreMenuOpen = (val !== undefined) ? val : !STATE.mobileMoreMenuOpen; render(); },
   setActiveSekolah: (id) => { STATE.activeSekolahId = id; STATE.sekolah = getSekolahById(id); render(); },
   updateToken: updateTokenSekolah,
+  toggleGlobalToken: () => {
+    if (STATE.role !== 'admin') return notify("Pengaturan Token Ujian ON/OFF hanya dapat diubah oleh akun Administrator.", "error");
+    saveGlobalTokenEnabled(!isTokenRequiredGlobal());
+  },
   savePortalLoginLogo,
   resetPortalLoginLogo,
   addSekolah: addSekolahBaru,
@@ -8740,6 +9282,21 @@ window.CBT = {
     render();
   },
   closeKoreksi: () => { STATE.koreksiHasilId = null; render(); },
+  onKoreksiScoreInput: (soalId, val, maxBobot) => {
+    const badge = document.getElementById(`koreksi-badge-${soalId}`);
+    if (!badge) return;
+    const maxVal = Number(maxBobot) || 0;
+    const num = Number(val);
+    const clamped = Number.isFinite(num) ? Math.min(maxVal, Math.max(0, num)) : 0;
+    const st = clamped >= maxVal && maxVal > 0 ? 'benar' : (clamped > 0 ? 'parsial' : 'salah');
+    badge.textContent = `Skor: ${Number(clamped.toFixed(2))} / ${maxVal} (${st})`;
+  },
+  setQuickKoreksiScore: (soalId, skor, maxBobot) => {
+    const input = document.getElementById(`koreksi-skor-${soalId}`);
+    if (!input) return;
+    input.value = skor;
+    window.CBT.onKoreksiScoreInput(soalId, skor, maxBobot);
+  },
   saveKoreksi: saveKoreksiUraian,
   tarikNilaiBelumTerkirim: tarikNilaiSesiBelumTerkirim,
   clearRiwayatHasil,
