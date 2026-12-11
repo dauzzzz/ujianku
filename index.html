@@ -369,8 +369,8 @@
    Ubah IS_PREVIEW menjadi false saat deploy ke produksi Supabase
    ============================================================================ */
 const IS_PREVIEW = false;
-const SUPABASE_URL = "https://jtjqdghccbbigjwvcahp.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_RGJgmUo9rZ4Xd16Oih3jtg_iwn7kakq";
+const SUPABASE_URL = "https://ejbmfnfkxdeysljcahpx.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_sSkNuJVqOikYbLC3gt7Dng_iU6MMLk9";
 
 let sb = null;
 if (!IS_PREVIEW && SUPABASE_URL.startsWith("https://")) {
@@ -526,7 +526,7 @@ const STATE = {
   mobileMoreMenuOpen: false,
 
   sekolahList: [],
-  activeSekolahId: '',
+  activeSekolahId: 'ALL',
   sekolah: null,
 
   ruang: [],
@@ -955,7 +955,9 @@ function evaluateMapelAccessGuard(mapel) {
 }
 
 function getSekolahById(id) {
-  const found = STATE.sekolahList.find(s => s.id === id) || STATE.sekolah || {};
+  const found = (id && id !== 'ALL'
+    ? STATE.sekolahList.find(s => String(s.id) === String(id))
+    : null) || STATE.sekolahList[0] || STATE.sekolah || {};
   return {
     nama_sekolah: 'SATUAN PENDIDIKAN',
     npsn: '-',
@@ -1601,8 +1603,14 @@ async function loadInitialData() {
     if (dbPortalName) {
       try { localStorage.setItem('cbt_portal_login_name', String(dbPortalName).trim()); } catch (_) {}
     }
-    if (!STATE.activeSekolahId && STATE.sekolahList.length > 0) {
-      STATE.activeSekolahId = STATE.sekolahList[0].id;
+    if (!STATE.activeSekolahId) {
+      STATE.activeSekolahId = 'ALL';
+    } else if (
+      STATE.activeSekolahId !== 'ALL' &&
+      STATE.sekolahList.length > 0 &&
+      !STATE.sekolahList.some(sk => String(sk.id) === String(STATE.activeSekolahId))
+    ) {
+      STATE.activeSekolahId = 'ALL';
     }
     STATE.sekolah = getSekolahById(STATE.activeSekolahId);
   } catch (err) {
@@ -1677,7 +1685,8 @@ async function loadRoleScopedData() {
     if (isProktor || isPenelaah) {
       STATE.activeSekolahId = lockedSchoolId;
       STATE.sekolah = getSekolahById(lockedSchoolId);
-    } else if (STATE.activeSekolahId) {
+    } else {
+      if (!STATE.activeSekolahId) STATE.activeSekolahId = 'ALL';
       STATE.sekolah = getSekolahById(STATE.activeSekolahId);
     }
 
@@ -2545,6 +2554,8 @@ async function handleLogin(e) {
             }
             STATE.role = 'admin';
             STATE.user = { email: identifier, nama: 'Administrator Utama' };
+            STATE.adminTab = 'dashboard';
+            STATE.activeSekolahId = 'ALL';
             await loadRoleScopedData();
             setupTargetedRealtime();
             return;
@@ -2553,6 +2564,8 @@ async function handleLogin(e) {
           if (!error && data?.user) {
             STATE.role = 'admin';
             STATE.user = { email: data.user.email, nama: 'Administrator Sekolah' };
+            STATE.adminTab = 'dashboard';
+            STATE.activeSekolahId = 'ALL';
             await loadRoleScopedData();
             setupTargetedRealtime();
             return;
@@ -2657,6 +2670,8 @@ async function quickPreviewLogin(role, proktorIdx = 0) {
     if (role === 'admin') {
       STATE.role = 'admin';
       STATE.user = { email: 'admin@sdngbu.sch.id', nama: 'Administrator Utama' };
+      STATE.adminTab = 'dashboard';
+      STATE.activeSekolahId = 'ALL';
       await loadRoleScopedData();
       setupTargetedRealtime();
       return;
@@ -2707,6 +2722,8 @@ async function handleLogout(skipRemoteClear = false) {
     exitExamFullscreen();
     STATE.role = null;
     STATE.user = null;
+    STATE.adminTab = 'dashboard';
+    STATE.activeSekolahId = 'ALL';
     STATE.siswaStep = 'konfirmasi';
     STATE.activeExamMapel = null;
     STATE.examSoal = [];
@@ -8522,6 +8539,10 @@ window.CBT = {
   setAdminTab: async (tab) => {
     STATE.adminTab = tab;
     STATE.mobileMoreMenuOpen = false;
+    if (tab === 'dashboard') {
+      STATE.activeSekolahId = 'ALL';
+      STATE.sekolah = getSekolahById('ALL');
+    }
     if (tab !== 'sekolah') STATE.editSekolahId = null;
     if (tab !== 'siswa') STATE.editSiswaId = null;
     if (tab !== 'proktor') STATE.editProktorId = null;
@@ -9088,6 +9109,8 @@ window.CBT = {
       if (data?.session?.user) {
         STATE.role = 'admin';
         STATE.user = { email: data.session.user.email, nama: 'Administrator Sekolah' };
+        STATE.adminTab = 'dashboard';
+        STATE.activeSekolahId = 'ALL';
         await loadRoleScopedData();
         setupTargetedRealtime();
         return;
