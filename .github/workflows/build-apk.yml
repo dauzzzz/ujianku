@@ -146,10 +146,46 @@ jobs:
           </manifest>
           EOF
 
-          # 6. Pasang icon.png (validasi format PNG asli; fallback ke ikon biru jika belum ada)
-          python3 - << 'PYEOF'
-          import os, shutil, struct, zlib
+          # 6. Pasang icon.png (tanpa blok multi-baris PYEOF agar bebas error indentasi)
+          ICON_DST="android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+          if [ -f "icon.png" ] && file icon.png | grep -qi "PNG image"; then
+            cp icon.png "$ICON_DST"
+            echo "Menggunakan icon.png kustom dari repositori."
+          elif [ -f "icon.png" ] && command -v convert >/dev/null 2>&1; then
+            convert icon.png -resize 512x512! "PNG32:$ICON_DST"
+            echo "Mengonversi icon.png ke PNG32 asli."
+          else
+            python3 -c 'import struct,zlib;w=h=192;r=b"".join(b"\x00"+bytes([29,78,216,255])*w for _ in range(h));c=lambda t,d:struct.pack("!I",len(d))+t+d+struct.pack("!I",zlib.crc32(t+d)&0xffffffff);open("android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png","wb").write(b"\x89PNG\r\n\x1a\n"+c(b"IHDR",struct.pack("!IIBBBBB",w,h,8,6,0,0,0))+c(b"IDAT",zlib.compress(r,9))+c(b"IEND",b""))'
+            echo "Membuat ikon biru bawaan."
+          fi
 
-          dst = 'android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png'
-          if os.path.isfile('icon.png'):
-              with open('icon.png', 'rb') as f:
+          # 7. MainActivity.java (Auto-Update Vercel + Proteksi Exambro)
+          cat << 'EOF' > android-app/app/src/main/java/com/alfiantech/cbt/MainActivity.java
+          package com.alfiantech.cbt;
+
+          import android.annotation.SuppressLint;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.text.InputType;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.CookieManager;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.EditText;
+          import android.widget.Toast;
+
+          import androidx.activity.OnBackPressedCallback;
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
+          import androidx.appcompat.app.AppCompatActivity;
+
+          public class
