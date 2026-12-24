@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
 
 env:
-  APP_NAME: "CBT UJIAKU"
-  APP_URL: "https://ujiaku.vercel.app"
+  APP_NAME: "CBT UJIANKU"
+  APP_URL: "https://ujianku-ten.vercel.app"
   PACKAGE_NAME: "com.alfiantech.cbtujiaku"
   EXIT_PIN: "" # Kosongkan jika tanpa PIN, atau isi misal "1234" agar siswa tidak sembarangan keluar
 
