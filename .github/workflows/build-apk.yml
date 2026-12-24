@@ -3,6 +3,9 @@ name: Build CBT Exambro APK
 on:
   push:
     branches: [ main, master ]
+    paths:
+      - '.github/workflows/build-apk.yml'
+      - 'icon.png'
   workflow_dispatch:
 
 env:
@@ -69,7 +72,7 @@ jobs:
           }
           EOF
 
-          # 4. app/build.gradle (dengan kotlin-bom agar tidak bentrok duplicate classes)
+          # 4. app/build.gradle (dengan kotlin-bom agar bebas error duplicate classes)
           cat << EOF > android-app/app/build.gradle
           plugins {
               id 'com.android.application'
@@ -109,7 +112,7 @@ jobs:
           }
           EOF
 
-          # 5. AndroidManifest.xml (Anti Split-Screen & Fullscreen)
+          # 5. AndroidManifest.xml (Anti Split-Screen, Floating Window & Fullscreen)
           cat << 'EOF' > android-app/app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -142,10 +145,12 @@ jobs:
           </manifest>
           EOF
 
-          # 6. Pasang icon.png jika tersedia di repo, atau buat ikon bawaan
-          if [ -f "icon.png" ]; then
+          # 6. Pasang icon.png (validasi format PNG asli; fallback ke ikon biru jika belum ada)
+          if [ -f "icon.png" ] && head -c 8 icon.png | grep -q $'\x89PNG'; then
             cp icon.png android-app/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            echo "Menggunakan icon.png kustom dari repositori."
           else
+            echo "icon.png tidak ditemukan atau bukan PNG murni, membuat ikon bawaan..."
             python3 - << 'PYEOF'
           import struct, zlib
           w, h = 192, 192
@@ -170,7 +175,7 @@ jobs:
           PYEOF
           fi
 
-          # 7. MainActivity.java (Auto-Update Vercel + Exambro Security)
+          # 7. MainActivity.java (Auto-Update Vercel + Proteksi Exambro)
           cat << 'EOF' > android-app/app/src/main/java/com/alfiantech/cbt/MainActivity.java
           package com.alfiantech.cbt;
 
@@ -212,7 +217,7 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
-                  // Proteksi Exambro: blokir screenshot, rekam layar, dan jaga layar tetap menyala
+                  // Proteksi Exambro: blokir screenshot, rekam layar, dan layar tetap menyala
                   getWindow().setFlags(
                       WindowManager.LayoutParams.FLAG_SECURE,
                       WindowManager.LayoutParams.FLAG_SECURE
@@ -226,7 +231,7 @@ jobs:
                   setContentView(webView);
                   enableFullscreen();
 
-                  // Dukungan pilih file (untuk unggah logo/Excel jika dibuka oleh Admin/Proktor)
+                  // Dukungan unggah file (untuk Admin/Proktor jika membuka dari HP)
                   fileChooserLauncher = registerForActivityResult(
                       new ActivityResultContracts.StartActivityForResult(),
                       result -> {
@@ -245,7 +250,7 @@ jobs:
 
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
-                  settings.setDomStorageEnabled(true); // Wajib ON agar localDeviceId & draf jawaban tersimpan
+                  settings.setDomStorageEnabled(true); // Wajib aktif agar localDeviceId & draf jawaban tersimpan
                   settings.setDatabaseEnabled(true);
                   settings.setCacheMode(WebSettings.LOAD_DEFAULT);
                   settings.setLoadWithOverviewMode(true);
@@ -285,12 +290,122 @@ jobs:
                                   + "<style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8fafc;color:#1e293b;text-align:center;padding:24px;}"
                                   + ".box{max-width:340px;background:#fff;padding:28px;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,.08);}"
                                   + "a{display:inline-block;margin-top:16px;padding:12px 24px;background:#1d4ed8;color:#fff;text-decoration:none;border-radius:10px;font-weight:bold;}</style></head>"
-- name: Siapkan File APK Final
-        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk CBT-UJIAKU-Exambro.apk
+                                  + "<body><div class='box'><h3>Koneksi Terputus</h3><p>Pastikan Wi-Fi atau data seluler aktif, lalu muat ulang halaman ujian.</p>"
+                                  + "<a href='" + appUrl + "'>Muat Ulang Ujian</a></div></body></html>";
+                              view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);
+                          }
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                          if (filePathCallback != null) {
+                              filePathCallback.onReceiveValue(null);
+                          }
+                          filePathCallback = callback;
+                          try {
+                              fileChooserLauncher.launch(params.createIntent());
+                              return true;
+                          } catch (Exception e) {
+                              filePathCallback = null;
+                              return false;
+                          }
+                      }
+                  });
+
+                  // Hapus cache HTTP saat dibuka agar revisi terbaru Vercel langsung tampil
+                  // (localStorage tetap utuh, sehingga localDeviceId & draf jawaban aman)
+                  webView.clearCache(true);
+                  webView.loadUrl(appUrl);
+
+                  // Pengaman tombol Back
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          showBackControlDialog();
+                      }
+                  });
+              }
+
+              private void showBackControlDialog() {
+                  new AlertDialog.Builder(this)
+                      .setTitle("Kontrol Aplikasi Ujian")
+                      .setMessage("Pilih tindakan yang diinginkan:")
+                      .setNegativeButton("Batal", (d, w) -> enableFullscreen())
+                      .setNeutralButton("Muat Ulang", (d, w) -> {
+                          webView.clearCache(true);
+                          webView.reload();
+                          enableFullscreen();
+                      })
+                      .setPositiveButton("Keluar Aplikasi", (d, w) -> {
+                          if (exitPin == null || exitPin.trim().isEmpty()) {
+                              finishAffinity();
+                          } else {
+                              showExitPinDialog();
+                          }
+                      })
+                      .setOnCancelListener(d -> enableFullscreen())
+                      .show();
+              }
+
+              private void showExitPinDialog() {
+                  EditText input = new EditText(this);
+                  input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+                  input.setHint("Masukkan PIN Keluar");
+
+                  new AlertDialog.Builder(this)
+                      .setTitle("Verifikasi PIN Pengawas")
+                      .setView(input)
+                      .setNegativeButton("Batal", (d, w) -> enableFullscreen())
+                      .setPositiveButton("Keluar", (d, w) -> {
+                          if (exitPin.trim().equals(input.getText().toString().trim())) {
+                              finishAffinity();
+                          } else {
+                              Toast.makeText(this, "PIN salah!", Toast.LENGTH_SHORT).show();
+                              enableFullscreen();
+                          }
+                      })
+                      .setOnCancelListener(d -> enableFullscreen())
+                      .show();
+              }
+
+              @SuppressWarnings("deprecation")
+              private void enableFullscreen() {
+                  View decorView = getWindow().getDecorView();
+                  decorView.setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      | View.SYSTEM_UI_FLAG_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                  );
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      enableFullscreen();
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile APK (Debug Ready-to-Install)
+        working-directory: android-app
+        run: gradle assembleDebug --no-daemon
+
+      - name: Siapkan & Verifikasi File APK Final
+        run: |
+          cp android-app/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CBT-UJIAKU-Exambro.apk"
+          ls -lh "${{ github.workspace }}/CBT-UJIAKU-Exambro.apk"
 
       - name: Upload APK ke Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: CBT-UJIAKU-Exambro-APK
-          path: CBT-UJIAKU-Exambro.apk
+          path: ${{ github.workspace }}/CBT-UJIAKU-Exambro.apk
+          if-no-files-found: error
           retention-days: 30
