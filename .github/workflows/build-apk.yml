@@ -69,7 +69,7 @@ jobs:
           }
           EOF
 
-          # 4. app/build.gradle
+          # 4. app/build.gradle (dengan kotlin-bom agar tidak bentrok duplicate classes)
           cat << EOF > android-app/app/build.gradle
           plugins {
               id 'com.android.application'
@@ -104,6 +104,7 @@ jobs:
           }
 
           dependencies {
+              implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
               implementation 'androidx.appcompat:appcompat:1.7.0'
           }
           EOF
@@ -284,119 +285,3 @@ jobs:
                                   + "<style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8fafc;color:#1e293b;text-align:center;padding:24px;}"
                                   + ".box{max-width:340px;background:#fff;padding:28px;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,.08);}"
                                   + "a{display:inline-block;margin-top:16px;padding:12px 24px;background:#1d4ed8;color:#fff;text-decoration:none;border-radius:10px;font-weight:bold;}</style></head>"
-                                  + "<body><div class='box'><h3>Koneksi Terputus</h3><p>Pastikan Wi-Fi atau data seluler aktif, lalu muat ulang halaman ujian.</p>"
-                                  + "<a href='" + appUrl + "'>Muat Ulang Ujian</a></div></body></html>";
-                              view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);
-                          }
-                      }
-                  });
-
-                  webView.setWebChromeClient(new WebChromeClient() {
-                      @Override
-                      public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                          if (filePathCallback != null) {
-                              filePathCallback.onReceiveValue(null);
-                          }
-                          filePathCallback = callback;
-                          try {
-                              fileChooserLauncher.launch(params.createIntent());
-                              return true;
-                          } catch (Exception e) {
-                              filePathCallback = null;
-                              return false;
-                          }
-                      }
-                  });
-
-                  // Hapus cache HTTP saat aplikasi dibuka agar update Vercel langsung tampil
-                  // (localStorage tetap utuh, sehingga localDeviceId & draf jawaban tidak hilang)
-                  webView.clearCache(true);
-                  webView.loadUrl(appUrl);
-
-                  // Pengaman tombol Back
-                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-                      @Override
-                      public void handleOnBackPressed() {
-                          showBackControlDialog();
-                      }
-                  });
-              }
-
-              private void showBackControlDialog() {
-                  new AlertDialog.Builder(this)
-                      .setTitle("Kontrol Aplikasi Ujian")
-                      .setMessage("Pilih tindakan yang diinginkan:")
-                      .setNegativeButton("Batal", (d, w) -> enableFullscreen())
-                      .setNeutralButton("Muat Ulang", (d, w) -> {
-                          webView.clearCache(true);
-                          webView.reload();
-                          enableFullscreen();
-                      })
-                      .setPositiveButton("Keluar Aplikasi", (d, w) -> {
-                          if (exitPin == null || exitPin.trim().isEmpty()) {
-                              finishAffinity();
-                          } else {
-                              showExitPinDialog();
-                          }
-                      })
-                      .setOnCancelListener(d -> enableFullscreen())
-                      .show();
-              }
-
-              private void showExitPinDialog() {
-                  EditText input = new EditText(this);
-                  input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-                  input.setHint("Masukkan PIN Keluar");
-
-                  new AlertDialog.Builder(this)
-                      .setTitle("Verifikasi PIN Pengawas")
-                      .setView(input)
-                      .setNegativeButton("Batal", (d, w) -> enableFullscreen())
-                      .setPositiveButton("Keluar", (d, w) -> {
-                          if (exitPin.trim().equals(input.getText().toString().trim())) {
-                              finishAffinity();
-                          } else {
-                              Toast.makeText(this, "PIN salah!", Toast.LENGTH_SHORT).show();
-                              enableFullscreen();
-                          }
-                      })
-                      .setOnCancelListener(d -> enableFullscreen())
-                      .show();
-              }
-
-              @SuppressWarnings("deprecation")
-              private void enableFullscreen() {
-                  View decorView = getWindow().getDecorView();
-                  decorView.setSystemUiVisibility(
-                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                      | View.SYSTEM_UI_FLAG_FULLSCREEN
-                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                  );
-              }
-
-              @Override
-              public void onWindowFocusChanged(boolean hasFocus) {
-                  super.onWindowFocusChanged(hasFocus);
-                  if (hasFocus) {
-                      enableFullscreen();
-                  }
-              }
-          }
-          EOF
-
-      - name: Compile APK (Debug Ready-to-Install)
-        working-directory: android-app
-        run: gradle assembleDebug --no-daemon
-
-      - name: Siapkan File APK Final
-        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk CBT-UJIAKU-Exambro.apk
-
-      - name: Upload APK ke Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: CBT-UJIAKU-Exambro-APK
-          path: CBT-UJIAKU-Exambro.apk
-          retention-days: 30
