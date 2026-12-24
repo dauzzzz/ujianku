@@ -11,7 +11,7 @@ on:
 env:
   APP_NAME: "CBT UJIANKU"
   APP_URL: "https://ujianku-ten.vercel.app"
-  PACKAGE_NAME: "com.alfiantech.cbtujiaku"
+  PACKAGE_NAME: "com.alfiantech.cbtujianku"
   EXIT_PIN: "" # Kosongkan jika tanpa PIN, atau isi misal "1234" agar siswa tidak sembarangan keluar
 
 jobs:
@@ -400,12 +400,12 @@ jobs:
       - name: Siapkan & Verifikasi File APK Final
         run: |
           cp android-app/app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/CBT-UJIAKU-Exambro.apk"
-          ls -lh "${{ github.workspace }}/CBT-UJIAKU-Exambro.apk"
+          ls -lh "${{ github.workspace }}/CBT-UJIANKU-Exambro.apk"
 
       - name: Upload APK ke Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: CBT-UJIAKU-Exambro-APK
-          path: ${{ github.workspace }}/CBT-UJIAKU-Exambro.apk
+          path: ${{ github.workspace }}/CBT-UJIANKU-Exambro.apk
           if-no-files-found: error
           retention-days: 30
