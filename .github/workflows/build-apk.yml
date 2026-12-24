@@ -285,3 +285,12 @@ jobs:
                                   + "<style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f8fafc;color:#1e293b;text-align:center;padding:24px;}"
                                   + ".box{max-width:340px;background:#fff;padding:28px;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,.08);}"
                                   + "a{display:inline-block;margin-top:16px;padding:12px 24px;background:#1d4ed8;color:#fff;text-decoration:none;border-radius:10px;font-weight:bold;}</style></head>"
+- name: Siapkan File APK Final
+        run: cp android-app/app/build/outputs/apk/debug/app-debug.apk CBT-UJIAKU-Exambro.apk
+
+      - name: Upload APK ke Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CBT-UJIAKU-Exambro-APK
+          path: CBT-UJIAKU-Exambro.apk
+          retention-days: 30
